@@ -1,15 +1,8 @@
 {
-<<<<<<< ours
   "name": "shilo-dev",
-  "version": "1.151.0",
-  "packageManager": "pnpm@12.16.0",
-  "distro": "8e96b2056098bb7c3010b900aca1ddcb614d5029",
-=======
-  "name": "code-oss-dev",
   "version": "1.152.0",
   "packageManager": "pnpm@12.26.0",
   "distro": "d5822bdcdbce1460f5a5b72c35933d722cbad67b",
->>>>>>> theirs
   "nativeBuild": {
     "runtime": "electron",
     "target": "43.8.13",

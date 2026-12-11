@@ -1186,10 +1186,11 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 	 */
 	private async withRetries<T>(config: AzureConfig, attempt: () => Promise<T>, token: vscode.CancellationToken): Promise<T> {
 		let waitedOfflineMs = 0;
+		let bannerShown = false;
 		for (let retry = 0; ; retry++) {
 			try {
 				const value = await attempt();
-				if (retry > 0) {
+				if (retry > 0 || bannerShown) {
 					this.post({ type: 'connection', state: 'ok', text: 'Connexion rétablie.' });
 				}
 				return value;
@@ -1212,6 +1213,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 					if (back && waited > 1_000) {
 						// The network was really down: it is back, retry right away without spending an attempt.
 						this.post({ type: 'connection', state: 'retrying', text: 'Réseau rétabli : reprise de la tâche…' });
+						bannerShown = true;
 						retry--;
 						continue;
 					}
@@ -1219,6 +1221,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 				if (retry >= MAX_AUTO_RETRIES) {
 					throw error;
 				}
+				bannerShown = true;
 				const delay = retryDelayMs(retry, error.retryAfterSeconds);
 				const reason = error.kind === 'rate-limit' ? 'Limite de débit Azure atteinte' : error.kind === 'server' ? 'Service Azure indisponible' : 'Connexion instable';
 				this.post({ type: 'connection', state: 'retrying', text: `${reason} : nouvelle tentative ${retry + 1}/${MAX_AUTO_RETRIES} dans ${Math.round(delay / 1000)} s…` });

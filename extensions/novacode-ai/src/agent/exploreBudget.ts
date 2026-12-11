@@ -87,7 +87,7 @@ function explores(name: AgentToolName, args: Readonly<Record<string, unknown>>):
 
 
 /** Default hard limit of exploration calls before the first write (the soft limit is half of it). */
-export const DEFAULT_EXPLORE_BUDGET = 40;
+export const DEFAULT_EXPLORE_BUDGET = 800;
 /** After a write, exploration until the next write gets this share of the budget. */
 const LATER_WINDOW_RATIO = 0.5;
 
