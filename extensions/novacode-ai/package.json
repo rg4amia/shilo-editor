@@ -1,0 +1,268 @@
+{
+	"name": "novacode-ai",
+	"displayName": "%displayName%",
+	"description": "%description%",
+	"version": "0.0.1",
+	"publisher": "novacode",
+	"license": "MIT",
+	"icon": "media/brand/icon.png",
+	"engines": {
+		"vscode": "^1.100.0"
+	},
+	"enabledApiProposals": [
+		"chatProvider",
+		"defaultChatParticipant"
+	],
+	"main": "./out/extension.js",
+	"activationEvents": [
+		"onView:shilo.chatView",
+		"onCommand:shilo.openChat",
+		"onCommand:shilo.checkAzureConfig",
+		"onCommand:shilo.testAzureConnection",
+		"onCommand:shilo.installTools",
+		"onCommand:shilo.buildProjectGraph",
+		"onCommand:shilo.reindex",
+		"onCommand:shilo.attachToChat",
+		"onCommand:shilo.newChat",
+		"onCommand:shilo.showHistory",
+		"onCommand:shilo.showConfig",
+		"onChatParticipant:shilo.agent",
+		"onLanguageModelChatProvider:shilo-azure"
+	],
+	"capabilities": {
+		"virtualWorkspaces": false,
+		"untrustedWorkspaces": {
+			"supported": false
+		}
+	},
+	"contributes": {
+		"commands": [
+			{
+				"command": "shilo.openChat",
+				"title": "%command.openChat%",
+				"category": "Shilo"
+			},
+			{
+				"command": "shilo.checkAzureConfig",
+				"title": "%command.checkAzureConfig%",
+				"category": "Shilo"
+			},
+			{
+				"command": "shilo.testAzureConnection",
+				"title": "%command.testAzureConnection%",
+				"category": "Shilo"
+			},
+			{
+				"command": "shilo.installTools",
+				"title": "%command.installTools%",
+				"category": "Shilo"
+			},
+			{
+				"command": "shilo.buildProjectGraph",
+				"title": "%command.buildProjectGraph%",
+				"category": "Shilo"
+			},
+			{
+				"command": "shilo.reindex",
+				"title": "%command.reindex%",
+				"category": "Shilo"
+			},
+			{
+				"command": "shilo.attachToChat",
+				"title": "%command.attachToChat%",
+				"category": "Shilo"
+			},
+			{
+				"command": "shilo.newChat",
+				"title": "%command.newChat%",
+				"category": "Shilo",
+				"icon": "$(add)"
+			},
+			{
+				"command": "shilo.showHistory",
+				"title": "%command.showHistory%",
+				"category": "Shilo",
+				"icon": "$(history)"
+			},
+			{
+				"command": "shilo.showConfig",
+				"title": "%command.showConfig%",
+				"category": "Shilo",
+				"icon": "$(settings-gear)"
+			}
+		],
+		"viewsContainers": {
+			"secondarySidebar": [
+				{
+					"id": "shilo",
+					"title": "Shilo",
+					"icon": "media/brand/shilo-glyph.svg"
+				}
+			]
+		},
+		"views": {
+			"shilo": [
+				{
+					"type": "webview",
+					"id": "shilo.chatView",
+					"name": "Chat",
+					"icon": "media/brand/shilo-glyph.svg"
+				}
+			]
+		},
+		"configuration": {
+			"title": "Shilo",
+			"properties": {
+				"shilo.tools.autoInstall": {
+					"type": "boolean",
+					"default": true,
+					"markdownDescription": "%config.autoInstall%"
+				},
+				"shilo.deployments": {
+					"type": "array",
+					"items": {
+						"type": "string",
+						"pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+					},
+					"default": [],
+					"markdownDescription": "%config.deployments%"
+				},
+				"shilo.mapTokens": {
+					"type": "number",
+					"default": 1000,
+					"minimum": 0,
+					"markdownDescription": "%config.mapTokens%"
+				},
+				"shilo.contextBudgetTokens": {
+					"type": "number",
+					"default": 100000,
+					"minimum": 8000,
+					"markdownDescription": "%config.contextBudgetTokens%"
+				},
+				"shilo.offlineWaitMinutes": {
+					"type": "number",
+					"default": 30,
+					"minimum": 0,
+					"maximum": 1440,
+					"markdownDescription": "%config.offlineWaitMinutes%"
+				},
+				"shilo.followUps": {
+					"type": "boolean",
+					"default": true,
+					"markdownDescription": "%config.followUps%"
+				},
+				"shilo.autoSkills": {
+					"type": "boolean",
+					"default": true,
+					"markdownDescription": "%config.autoSkills%"
+				},
+				"shilo.autoVerify": {
+					"type": "boolean",
+					"default": true,
+					"markdownDescription": "%config.autoVerify%"
+				},
+				"shilo.maxAgentSteps": {
+					"type": "number",
+					"default": 0,
+					"minimum": 0,
+					"markdownDescription": "%config.maxAgentSteps%"
+				},
+				"shilo.maxParallelAgents": {
+					"type": "number",
+					"default": 4,
+					"minimum": 1,
+					"maximum": 8,
+					"markdownDescription": "%config.maxParallelAgents%"
+				},
+				"shilo.exploreBudget": {
+					"type": "number",
+					"default": 40,
+					"minimum": 0,
+					"markdownDescription": "%config.exploreBudget%"
+				},
+				"shilo.checkpoints": {
+					"type": "boolean",
+					"default": true,
+					"markdownDescription": "%config.checkpoints%"
+				},
+				"shilo.commandPermissions": {
+					"type": "object",
+					"default": {},
+					"additionalProperties": {
+						"type": "string",
+						"enum": [
+							"allow",
+							"ask",
+							"deny"
+						]
+					},
+					"markdownDescription": "%config.commandPermissions%"
+				}
+			}
+		},
+		"menus": {
+			"view/title": [
+				{
+					"command": "shilo.showHistory",
+					"when": "view == shilo.chatView",
+					"group": "navigation@1"
+				},
+				{
+					"command": "shilo.showConfig",
+					"when": "view == shilo.chatView",
+					"group": "navigation@2"
+				},
+				{
+					"command": "shilo.newChat",
+					"when": "view == shilo.chatView",
+					"group": "navigation@3"
+				}
+			],
+			"explorer/context": [
+				{
+					"command": "shilo.attachToChat",
+					"group": "navigation@90",
+					"when": "!explorerResourceIsFolder"
+				}
+			],
+			"commandPalette": [
+				{
+					"command": "shilo.attachToChat",
+					"when": "false"
+				}
+			]
+		},
+		"chatParticipants": [
+			{
+				"id": "shilo.agent",
+				"name": "shilo",
+				"fullName": "Shilo",
+				"description": "%participant.description%",
+				"isDefault": true,
+				"modes": [
+					"ask",
+					"edit",
+					"agent"
+				]
+			}
+		],
+		"configurationDefaults": {
+			"chat.defaultToCopilotHarness": false,
+			"chat.editor.preferCopilotHarness": false
+		},
+		"languageModelChatProviders": [
+			{
+				"vendor": "shilo-azure",
+				"displayName": "Azure OpenAI"
+			}
+		]
+	},
+	"scripts": {
+		"compile": "node ../../node_modules/gulp/bin/gulp.js --gulpfile ../../build/gulpfile.extensions.ts compile-extension:novacode-ai",
+		"test": "node --experimental-strip-types --test --test-timeout=15000 src/test/*.test.ts",
+		"build-icons": "node --experimental-strip-types scripts/build-icons.ts"
+	},
+	"devDependencies": {
+		"@resvg/resvg-js": "^2.6.2"
+	}
+}

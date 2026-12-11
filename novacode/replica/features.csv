@@ -1,0 +1,27 @@
+feature,area,priority,original,clone,notes
+Onglet dans la barre latérale secondaire,navigation,must,yes,yes,natif VS Code via viewsContainers.secondarySidebar
+Actions historique / réglages / nouveau dans l'en-tête,navigation,must,yes,yes,view/title (codicons natives)
+Liste des conversations récentes sur l'accueil,historique,must,yes,yes,
+Âge relatif de la dernière activité,historique,must,yes,yes,
+Afficher tout (N),historique,must,yes,yes,
+Reprise d'une conversation,historique,must,yes,yes,loadSession existant
+Nouvelle conversation,historique,must,yes,yes,
+Streaming des réponses,conversation,must,yes,yes,streamChatEvents
+Annulation d'une génération,conversation,must,yes,yes,bouton ■ et Échap
+Sélecteur de niveau d'accès appliqué côté backend,composer,must,yes,yes,toolsForMode + requiresApproval
+Sélecteur d'effort de raisonnement,composer,must,yes,yes,reasoning_effort Azure
+Bandeau de contexte « local »,composer,must,yes,yes,dossier du workspace réellement utilisé par les outils
+Recherche dans l'historique,historique,should,unknown,yes,
+Suppression d'une conversation,historique,should,unknown,yes,
+Épinglage,historique,should,unknown,yes,
+Sélecteur de modèle,composer,should,yes,yes,masqué si un seul déploiement
+Mentions @fichier,composer,should,yes,yes,
+Collage de captures,composer,should,yes,yes,
+Logo en filigrane à l'état vide,accueil,should,yes,yes,logo NovaCode
+Archivage,historique,could,unknown,no,
+Effort « très élevé »,composer,could,yes,no,dépend du déploiement Azure ; à valider avant d'exposer
+Commandes /,composer,could,unknown,yes,
+Indicateur de tokens,composer,could,no,yes,propre à NovaCode
+Mode cloud et offre payante,offre,could,yes,skip,infrastructure et offre d'OpenAI
+Dictée vocale,composer,could,yes,skip,aucune brique vocale ; pas de bouton factice
+Logo et couleurs Codex,marque,could,yes,skip,NovaCode garde son identité

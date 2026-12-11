@@ -1,0 +1,768 @@
+/*---------------------------------------------------------------------------------------------
+ *  Shilo. Licensed under the MIT License.
+ *--------------------------------------------------------------------------------------------*/
+
+// Executes agent tools inside the first workspace folder. Reads are free; edits and commands
+// require explicit user approval. Secrets files are never read or written.
+
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { spawn } from 'child_process';
+import * as vscode from 'vscode';
+import { appendMemory, MAX_MEMORY_CHARS, MEMORY_FILE } from '../chat/memory';
+import { isSensitivePath } from '../chat/contextBuilder';
+import type { FileIndex } from '../index/fileIndex';
+import { discoverSkills, loadSkillBody, SkillMetadata } from '../skills/skillLoader';
+import { pathExists } from '../fsAsync';
+import { findBinary, run, ToolManager } from '../tools/toolManager';
+import { BrowserSession, type BrowserCredentials } from './browserSession';
+import { evaluateCommand, mergeCommandRules, type CommandRule } from './commandRules';
+import { applyRanges, findEditRanges, matchLineEndings } from './editMatch';
+import { TOOL_OUTPUT_DIR, overflowPreview, saveToolOutput } from './toolOutput';
+import { isTracePath } from '../harness/trace';
+import { newFolderInstructions } from './folderInstructions';
+import { describeSteps, parseBrowserSteps } from './browserSteps';
+import { buildDbCommand, connectionFromEnv, describeConnection, parseEnv, readOnlyViolation } from './dbQuery';
+import { findBrowser, isLocalUrl, loginArgs, screenshotArgs } from './screenshot';
+import { isReadOnlyCommand } from './exploreBudget';
+import { AgentToolName, BATCH_ARGS, MAX_BATCH, SPEC_DIR, isSpecDocument, MAX_READ_CHARS, documentExtension, MAX_OUTPUT_CHARS, ParsedCall, PermissionMode, isToolAllowed, requiresApproval, resolveInside, similarNames, truncateOutput, withLineNumbers } from './toolDefs';
+
+
+/** Longest a command may run (tests, builds); past it, it is stopped. */
+const COMMAND_TIMEOUT_MS = 300_000;
+export interface ToolOutcome {
+	/** Text returned to the model. */
+	readonly result: string;
+	/** Short label shown to the user. */
+	readonly label: string;
+	readonly ok: boolean;
+	/** Pictures the model must see (PNG, base64), sent as a follow-up user message and shown in the panel. */
+	readonly images?: readonly string[];
+}
+
+/** Serves the proposed content of a pending edit to the diff editor (scheme `shilo-proposed`). */
+export class ProposedContentProvider implements vscode.TextDocumentContentProvider {
+	static readonly scheme = 'shilo-proposed';
+	private readonly contents = new Map<string, string>();
+
+	provideTextDocumentContent(uri: vscode.Uri): string {
+		return this.contents.get(uri.path) ?? '';
+	}
+
+	/** Registers proposed content and returns the URI to show in a diff; call the returned function to forget it. */
+	set(path: string, content: string): { uri: vscode.Uri; dispose(): void } {
+		const key = `/${Date.now().toString(36)}${path.startsWith('/') ? path : `/${path}`}`;
+		this.contents.set(key, content);
+		return { uri: vscode.Uri.from({ scheme: ProposedContentProvider.scheme, path: key }), dispose: () => this.contents.delete(key) };
+	}
+}
+
+interface Preview {
+	readonly target: string;
+	readonly proposed: string;
+}
+
+const MAX_SKILLS = 80;
+const SECRET_PATTERN = /(api[_-]?key|secret|password|mot de passe|token)\s*[:=]\s*\S{6,}|sk-[A-Za-z0-9]{10,}|-----BEGIN/i;
+
+/** Tools whose `path` brings in the instructions of its folder. */
+const FOLDER_TOOLS: ReadonlySet<string> = new Set(['read_file', 'edit_file', 'write_file', 'list_dir', 'read_document', 'create_document']);
+
+const SEARCH_EXCLUDES = ['node_modules', '.git', 'vendor', 'dist', 'out', 'build', 'storage', 'graphify-out'];
+
+export class AgentToolRunner {
+	private sessionApproved = new Set<string>();
+	/** Command patterns allowed for the session (`npm test *`), never a whole tool: see `runCommand`. */
+	private sessionCommandPatterns = new Set<string>();
+	/** Subfolder instruction files already given to the main agent in this conversation. */
+	private folderInstructionsSeen = new Set<string>();
+	/** Content of each file before the first change of the current turn (undefined: did not exist). */
+	private checkpoint = new Map<string, Buffer | undefined>();
+
+	private skills: SkillMetadata[] = [];
+
+	/** Skills discovered for this project (metadata only). */
+	availableSkills(): readonly SkillMetadata[] {
+		return this.skills;
+	}
+
+	constructor(
+		private readonly fileIndex: FileIndex,
+		private readonly tools: ToolManager,
+		private readonly skillsRoot: string,
+		private readonly getMode: () => PermissionMode,
+		private readonly proposed: ProposedContentProvider,
+		private readonly searchConversations: (query: string) => string,
+		private readonly runSubAgent: (task: string, agent: string, token: vscode.CancellationToken) => Promise<{ readonly ok: boolean; readonly text: string }> = async () => ({ ok: false, text: 'Sous-agent indisponible.' }),
+		/** Persistent browser profile shared by screenshots and `/connexion`, so a page behind a login can be captured. */
+		private readonly browserProfileDir?: string,
+		/** Where the sign-in credentials of local sites are kept (the editor's secret storage, never sent to the model). */
+		private readonly secrets?: vscode.SecretStorage,
+	) {
+		void this.reloadSkills();
+	}
+
+	/**
+	 * Skill folders, by priority: the project's own skills, then the user's (Claude Code, Codex,
+	 * Shilo), then the skills bundled with Shilo. The first skill of a given name wins.
+	 */
+	private skillRoots(): string[] {
+		const root = this.root();
+		const home = os.homedir();
+		return [
+			...(root ? ['.shilo/skills', '.claude/skills', '.agents/skills', '.codex/skills'].map(dir => path.join(root, dir)) : []),
+			...['.shilo/skills', '.claude/skills', '.agents/skills', '.codex/skills'].map(dir => path.join(home, dir)),
+			this.skillsRoot,
+		];
+	}
+
+	/** Re-discovers the skills (metadata only), so skills added to the project are picked up. */
+	async reloadSkills(): Promise<void> {
+		const byName = new Map<string, SkillMetadata>();
+		for (const root of this.skillRoots()) {
+			if (!await pathExists(root)) {
+				continue;
+			}
+			for (const skill of (await discoverSkills(root)).skills) {
+				if (!byName.has(skill.name)) {
+					byName.set(skill.name, skill);
+				}
+			}
+		}
+		this.skills = [...byName.values()].slice(0, MAX_SKILLS);
+	}
+
+	/** Project memory written by the `remember` tool (empty when absent). */
+	async readMemory(): Promise<string> {
+		const root = this.root();
+		const file = root ? path.join(root, MEMORY_FILE) : undefined;
+		if (!file || !await pathExists(file)) {
+			return '';
+		}
+		const text = await fs.promises.readFile(file, 'utf8');
+		return text.length > MAX_MEMORY_CHARS ? text.slice(-MAX_MEMORY_CHARS) : text;
+	}
+
+	/** Starts a new turn: changes made from now on can be undone together. */
+	beginTurn(): void {
+		this.checkpoint = new Map();
+	}
+
+	/** Relative paths of the files changed during the current turn. */
+	changedFiles(): string[] {
+		const root = this.root();
+		return [...this.checkpoint.keys()].map(file => root && file.startsWith(`${root}/`) ? file.slice(root.length + 1) : file);
+	}
+
+	/** Restores every file changed during the last turn. Returns the number of restored files. */
+	async undoTurn(): Promise<number> {
+		let restored = 0;
+		for (const [file, original] of this.checkpoint) {
+			const uri = vscode.Uri.file(file);
+			if (original === undefined) {
+				await vscode.workspace.fs.delete(uri, { useTrash: true }).then(() => restored++, () => undefined);
+			} else {
+				await vscode.workspace.fs.writeFile(uri, original);
+				restored++;
+			}
+		}
+		this.checkpoint.clear();
+		return restored;
+	}
+
+	private async snapshot(target: string): Promise<void> {
+		if (!this.checkpoint.has(target)) {
+			this.checkpoint.set(target, await fs.promises.readFile(target).catch(() => undefined));
+		}
+	}
+
+	/** Forgets the "allow for the session" choices (new conversation). */
+	resetApprovals(): void {
+		this.sessionApproved.clear();
+		this.sessionCommandPatterns.clear();
+		this.forgetFolderInstructions();
+	}
+
+	/** One line per available skill, for the system prompt (metadata only). */
+	skillsSummary(): string {
+		return this.skills.map(skill => `- ${skill.name} : ${skill.description.slice(0, 180)}`).join('\n');
+	}
+
+	private root(): string | undefined {
+		return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+	}
+
+	/** Real path of an existing target, or of its nearest existing parent, must stay inside the root. */
+	private async safePath(root: string, requested: string): Promise<string | undefined> {
+		const resolved = resolveInside(root, requested);
+		if (!resolved) {
+			return undefined;
+		}
+		try {
+			let probe = resolved;
+			while (!await pathExists(probe) && probe !== root) {
+				probe = probe.slice(0, probe.lastIndexOf('/')) || root;
+			}
+			const [realRoot, realProbe] = await Promise.all([fs.promises.realpath(root), fs.promises.realpath(probe)]);
+			return resolveInside(realRoot, realProbe) ? resolved : undefined;
+		} catch {
+			return undefined;
+		}
+	}
+
+	/**
+	 * Asks the user. `remember` replaces the default "allow the tool for the session" choice;
+	 * null offers no such choice.
+	 */
+	private async approve(tool: 'edit_file' | 'write_file' | 'create_document' | 'run_command' | 'browser', title: string, detail: string, preview?: Preview, remember?: { readonly label: string; apply(): void } | null): Promise<boolean> {
+		if (!requiresApproval(this.getMode(), tool) || this.sessionApproved.has(tool)) {
+			return true;
+		}
+		const allow = 'Autoriser';
+		const always = remember === undefined ? { label: 'Autoriser pour la session', apply: () => this.sessionApproved.add(tool) } : remember;
+		const showDiff = 'Voir le diff';
+		const actions = [allow, ...(always ? [always.label] : []), ...(preview ? [showDiff] : [])];
+		for (;;) {
+			const choice = await vscode.window.showWarningMessage(title, { modal: true, detail }, ...actions);
+			if (choice !== showDiff || !preview) {
+				if (always && choice === always.label) {
+					always.apply();
+				}
+				return choice !== undefined;
+			}
+			await this.openDiff(preview);
+		}
+	}
+
+	/** Shows current content vs proposed content side by side. */
+	private async openDiff(preview: Preview): Promise<void> {
+		const proposed = this.proposed.set(preview.target, preview.proposed);
+		const original = await pathExists(preview.target) ? vscode.Uri.file(preview.target) : proposed.uri.with({ path: `${proposed.uri.path}.empty` });
+		const name = preview.target.slice(preview.target.lastIndexOf('/') + 1);
+		await vscode.commands.executeCommand('vscode.diff', original, proposed.uri, `${name} (modification proposée par Shilo)`, { preview: true });
+		setTimeout(() => proposed.dispose(), 10 * 60_000);
+	}
+
+	/** Subfolder instructions will be given again (new or compacted conversation: the earlier tool results are gone). */
+	forgetFolderInstructions(): void {
+		this.folderInstructionsSeen.clear();
+	}
+
+	/**
+	 * Runs a tool call. The AGENTS.md of the subfolders a file tool touches are appended to its result once
+	 * per `seen` set (one per agent context: a sub-agent passes its own, so the main agent still gets them).
+	 */
+	async execute(call: ParsedCall, token: vscode.CancellationToken, seen = this.folderInstructionsSeen): Promise<ToolOutcome> {
+		const outcome = await this.executeTool(call, token);
+		const root = this.root();
+		const target = call.ok && outcome.ok && root && typeof call.args.path === 'string' && FOLDER_TOOLS.has(call.name) ? resolveInside(root, call.args.path) : undefined;
+		if (!root || !target) {
+			return outcome;
+		}
+		const instructions = await newFolderInstructions(root, call.ok && call.name === 'list_dir' ? target : path.dirname(target), seen).catch(() => undefined);
+		return instructions ? { ...outcome, result: `${outcome.result}\n\n${instructions}` } : outcome;
+	}
+
+	private async executeTool(call: ParsedCall, token: vscode.CancellationToken): Promise<ToolOutcome> {
+		if (!call.ok) {
+			return { ok: false, label: 'Appel d\'outil invalide', result: `Erreur : ${call.error}` };
+		}
+		const root = this.root();
+		if (!root) {
+			return { ok: false, label: 'Aucun dossier ouvert', result: 'Erreur : aucun dossier de projet n\'est ouvert.' };
+		}
+		const a = call.args;
+		const batch = BATCH_ARGS[call.name];
+		if (batch && Array.isArray(a[batch.many]) && typeof a[batch.single] !== 'string') {
+			return this.executeBatch(call.name, a, batch, token);
+		}
+		const text = (key: string) => String(a[key]);
+		if (typeof a.path === 'string' && isTracePath(path.relative(root, path.resolve(root, a.path)))) {
+			return { ok: false, label: 'Traces non lisibles', result: 'Erreur : .shilo/traces contient le journal d\'exécution de Shilo, pas le code du projet. Ne le lis pas : travaille sur les sources.' };
+		}
+		if (!isToolAllowed(this.getMode(), call.name)) {
+			return { ok: false, label: `Bloqué en mode ${this.getMode() === 'spec' ? 'Spec' : 'Plan'} : ${call.name}`, result: `Erreur : le mode ${this.getMode() === 'spec' ? 'Spec' : 'Plan'} est actif, ${this.getMode() === 'spec' ? 'seuls les documents de spec sont modifiables' : 'aucune modification ni commande n\'est autorisée'}. Présente ton travail à l'utilisateur.` };
+		}
+		if (this.getMode() === 'spec' && (call.name === 'edit_file' || call.name === 'write_file') && !isSpecDocument(root, text('path'))) {
+			return { ok: false, label: `Bloqué en mode Spec : ${text('path').slice(0, 60)}`, result: `Erreur : en mode Spec, tu ne peux écrire que des fichiers .md dans ${SPEC_DIR}/<nom-de-la-fonctionnalité>/ (requirements.md, design.md, tasks.md). Le code sera modifié après validation de la spec, en phase d'implémentation.` };
+		}
+		try {
+			switch (call.name) {
+				case 'db_query': return await this.dbQuery(root, text('sql'));
+				case 'screenshot': return await this.screenshot(text('url'), a.full_page === true);
+				case 'browser': return await this.browserTest(a.steps);
+				case 'task': {
+					const agent = typeof a.agent === 'string' && a.agent.trim() ? a.agent.trim() : 'explore';
+					const report = await this.runSubAgent(text('task'), agent, token);
+					return { ok: report.ok, label: `Sous-agent ${agent} : ${text('task').slice(0, 60)}`, result: await this.fitOutput(root, report.text) };
+				}
+				case 'update_plan': return { ok: true, label: 'Plan mis à jour', result: 'Plan affiché à l\'utilisateur.' };
+				case 'remember': return await this.rememberFact(root, text('fact'));
+				case 'search_conversations': {
+					const found = this.searchConversations(text('query'));
+					return { ok: true, label: `Conversations passées : ${text('query').slice(0, 60)}`, result: truncateOutput(found) };
+				}
+				case 'read_document': return await this.readDocument(root, text('path'));
+				case 'graph_query': return await this.graphQuery(root, text('query'), a.mode === 'explain');
+				case 'use_skill': return this.useSkill(text('name'));
+				case 'find_files': {
+					const found = this.fileIndex.search(text('query'), 20);
+					return { ok: true, label: `Index : ${text('query').slice(0, 60)} (${found.length})`, result: found.join('\n') || 'Aucun fichier correspondant.' };
+				}
+				case 'read_file': return await this.readFile(root, text('path'), a.offset, a.limit);
+				case 'list_dir': return await this.listDir(root, text('path'));
+				case 'search': return await this.search(root, text('pattern'), typeof a.path === 'string' ? a.path : '.');
+				case 'edit_file':
+				case 'create_document':
+				case 'write_file':
+				case 'run_command':
+					if (token.isCancellationRequested) {
+						return { ok: false, label: 'Annulé', result: 'Erreur : annulé.' };
+					}
+					if (call.name === 'run_command') {
+						return await this.runCommand(root, text('command'), typeof a.description === 'string' ? a.description : undefined);
+					}
+					if (call.name === 'create_document') {
+						return await this.createDocument(root, text('path'), text('content'));
+					}
+					return call.name === 'edit_file' ? await this.editFile(root, text('path'), text('old_string'), text('new_string'), a.replace_all === true) : await this.writeFile(root, text('path'), text('content'));
+			}
+		} catch (error) {
+			return { ok: false, label: `Échec : ${call.name}`, result: `Erreur : ${error instanceof Error ? error.message.slice(0, 200) : 'inattendue'}.` };
+		}
+	}
+
+	private denied(path: string): ToolOutcome {
+		return { ok: false, label: `Accès refusé : ${path}`, result: 'Erreur : chemin hors du projet ou fichier sensible (.env, clés) : accès refusé.' };
+	}
+
+	/** A missing path, with the closest names in its nearest existing folder and in the file index (as opencode's read tool). */
+	private async notFound(root: string, rel: string, target: string): Promise<ToolOutcome> {
+		let parent = path.dirname(target);
+		while (parent.length > root.length && !await fs.promises.stat(parent).then(stat => stat.isDirectory(), () => false)) {
+			parent = path.dirname(parent);
+		}
+		const names = await fs.promises.readdir(parent).catch(() => []);
+		const prefix = path.relative(root, parent).split(path.sep).join('/');
+		const nearby = similarNames(names, path.basename(target)).map(name => prefix ? `${prefix}/${name}` : name);
+		const indexed = this.fileIndex.search(path.basename(target).replace(/\.[^.]*$/, ''), 5);
+		const suggestions = [...new Set([...nearby, ...indexed])].filter(file => !isSensitivePath(file)).slice(0, 5);
+		const hint = suggestions.length ? `\nVouliez-vous dire :\n${suggestions.join('\n')}` : '\nUtilisez find_files pour retrouver le bon chemin.';
+		return { ok: false, label: `Introuvable : ${rel}`, result: `Erreur : ${rel} n'existe pas.${hint}` };
+	}
+
+	/** `text` as is when it fits `max`; otherwise saved in full under the tool output folder and previewed (beginning, end, path). */
+	/**
+	 * Runs a batched read-only call (`paths`, `patterns`, `queries`) as several single calls in
+	 * parallel, in one tool result: one model round trip instead of one per item.
+	 */
+	private async executeBatch(name: AgentToolName, args: Record<string, unknown>, batch: { readonly single: string; readonly many: string }, token: vscode.CancellationToken): Promise<ToolOutcome> {
+		const items = [...new Set((args[batch.many] as string[]).slice(0, MAX_BATCH))];
+		const outcomes = await Promise.all(items.map(item => this.executeTool({ ok: true, name, args: { ...args, [batch.many]: undefined, [batch.single]: item } }, token)));
+		return {
+			ok: outcomes.some(outcome => outcome.ok),
+			label: outcomes.map(outcome => outcome.label).join(' · ').slice(0, 200),
+			result: outcomes.map((outcome, i) => `===== ${items[i]} =====\n${outcome.result}`).join('\n\n'),
+		};
+	}
+
+	private async fitOutput(root: string, text: string, max = MAX_OUTPUT_CHARS): Promise<string> {
+		if (text.length <= max) {
+			return text;
+		}
+		try {
+			return overflowPreview(text, max, await saveToolOutput(root, text));
+		} catch {
+			return truncateOutput(text, max);
+		}
+	}
+
+	/** Extracts the text of a user-picked .docx/.pdf/.xlsx (may be outside the project). */
+	extractDocument(absolutePath: string): Promise<{ ok: boolean; message: string }> {
+		return this.officeCall('read', absolutePath);
+	}
+
+	private async officeCall(action: 'read' | 'write', target: string, content = ''): Promise<{ ok: boolean; message: string }> {
+		const python = await this.tools.documentsPython();
+		if (!python) {
+			return { ok: false, message: 'L\'environnement documents n\'est pas installé (voir l\'onglet Configuration > Outils, ou la commande « Shilo: Installer les outils »).' };
+		}
+		const script = `${this.skillsRoot}/../scripts/office.py`;
+		const result = await run(python, ['-I', script], { timeoutMs: 120_000, input: JSON.stringify({ action, path: target, content }) });
+		try {
+			const parsed = JSON.parse(result.stdout.trim().split('\n').pop() ?? '') as { ok: boolean; message: string };
+			return { ok: parsed.ok === true, message: String(parsed.message) };
+		} catch {
+			return { ok: false, message: 'Échec du moteur de documents.' };
+		}
+	}
+
+	private async readDocument(root: string, rel: string): Promise<ToolOutcome> {
+		const target = await this.safePath(root, rel);
+		if (!target || isSensitivePath(rel)) {
+			return this.denied(rel);
+		}
+		if (documentExtension(rel) && !await pathExists(target)) {
+			return this.notFound(root, rel, target);
+		}
+		if (!documentExtension(rel) || (await fs.promises.stat(target)).size > 25_000_000) {
+			return { ok: false, label: `Lecture impossible : ${rel}`, result: 'Erreur : fichier .docx, .pdf ou .xlsx existant (max 25 Mo) requis.' };
+		}
+		const out = await this.officeCall('read', target);
+		return { ok: out.ok, label: `Lecture du document ${rel}`, result: truncateOutput(out.message, MAX_READ_CHARS) };
+	}
+
+	private async createDocument(root: string, rel: string, content: string): Promise<ToolOutcome> {
+		const target = await this.safePath(root, rel);
+		if (!target || isSensitivePath(rel)) {
+			return this.denied(rel);
+		}
+		if (!documentExtension(rel)) {
+			return { ok: false, label: `Format non géré : ${rel}`, result: 'Erreur : l\'extension doit être .docx, .pdf ou .xlsx.' };
+		}
+		const exists = await pathExists(target);
+		if (!await this.approve('create_document', `${exists ? 'Remplacer' : 'Créer'} le document ${rel} ?`, content.slice(0, 800))) {
+			return { ok: false, label: `Création refusée : ${rel}`, result: 'L\'utilisateur a refusé la création du document.' };
+		}
+		await fs.promises.mkdir(target.slice(0, target.lastIndexOf('/')), { recursive: true });
+		await this.snapshot(target);
+		const out = await this.officeCall('write', target, content);
+		return { ok: out.ok, label: `${exists ? 'Remplacé' : 'Créé'} : ${rel}`, result: out.message };
+	}
+
+	private async graphQuery(root: string, query: string, explain: boolean): Promise<ToolOutcome> {
+		const graphify = await this.tools.binary('graphify');
+		if (!graphify) {
+			return { ok: false, label: 'graphify non installé', result: 'Erreur : graphify n\'est pas installé ; utilisez find_files et search.' };
+		}
+		const graph = `${root}/graphify-out/graph.json`;
+		if (!await pathExists(graph)) {
+			return { ok: false, label: 'Graphe absent', result: 'Le graphe n\'existe pas encore (commande « Shilo: Générer le graphe du projet »). Utilisez find_files et search en attendant.' };
+		}
+		const args = explain ? ['explain', query, '--graph', graph] : ['query', query, '--budget', '2500', '--graph', graph];
+		const result = await run(graphify, args, { cwd: root, timeoutMs: 20_000 });
+		return { ok: result.ok && !!result.stdout.trim(), label: `Graphe graphify : ${query.slice(0, 60)}`, result: await this.fitOutput(root, result.stdout.trim() || 'Aucun résultat dans le graphe.') };
+	}
+
+	/** Instructions of a skill, or undefined when unknown or unreadable. Used by the automatic skill interception. */
+	async skillInstructions(name: string, maxChars = 12_000): Promise<string | undefined> {
+		const outcome = await this.useSkill(name);
+		return outcome.ok ? truncateOutput(outcome.result, maxChars) : undefined;
+	}
+
+	private async useSkill(name: string): Promise<ToolOutcome> {
+		const skill = this.skills.find(s => s.name === name);
+		if (!skill) {
+			return { ok: false, label: `Compétence inconnue : ${name.slice(0, 40)}`, result: `Erreur : compétence inconnue. Disponibles : ${this.skills.map(s => s.name).join(', ')}.` };
+		}
+		const skillDir = path.dirname(skill.filePath);
+		const extra = (await fs.promises.readdir(skillDir)).filter(f => f !== 'SKILL.md').slice(0, 30);
+		const note = extra.length ? `\n\n[Fichiers de la compétence dans ${skillDir} : ${extra.join(', ')}]` : '';
+		return { ok: true, label: `Compétence : ${name}`, result: truncateOutput(await loadSkillBody(skill, path.dirname(skillDir)) + note, 30_000) };
+	}
+
+	private async rememberFact(root: string, fact: string): Promise<ToolOutcome> {
+		if (SECRET_PATTERN.test(fact)) {
+			return { ok: false, label: 'Mémoire refusée (secret)', result: 'Erreur : ne jamais enregistrer de secret dans la mémoire.' };
+		}
+		const file = path.join(root, MEMORY_FILE);
+		const existing = await fs.promises.readFile(file, 'utf8').catch(() => '');
+		const { content, added } = appendMemory(existing, fact, new Date().toISOString().slice(0, 10));
+		if (added) {
+			await vscode.workspace.fs.writeFile(vscode.Uri.file(file), Buffer.from(content, 'utf8'));
+		}
+		return { ok: true, label: added ? `Mémorisé : ${fact.slice(0, 60)}` : 'Déjà en mémoire', result: added ? 'Fait enregistré dans la mémoire du projet.' : 'Ce fait est déjà en mémoire.' };
+	}
+
+	private async readFile(root: string, rel: string, offset: unknown, limit: unknown): Promise<ToolOutcome> {
+		const target = await this.safePath(root, rel);
+		if (!target || isSensitivePath(rel)) {
+			return this.denied(rel);
+		}
+		const stat = await fs.promises.stat(target).catch(() => undefined);
+		if (!stat) {
+			return this.notFound(root, rel, target);
+		}
+		if (!stat.isFile() || stat.size > 2_000_000) {
+			return { ok: false, label: `Lecture impossible : ${rel}`, result: 'Erreur : pas un fichier, ou fichier trop volumineux (> 2 Mo).' };
+		}
+		const content = await fs.promises.readFile(target, 'utf8');
+		if (content.includes('\0')) {
+			return { ok: false, label: `Lecture impossible : ${rel}`, result: 'Erreur : fichier binaire (pour .docx, .pdf, .xlsx utilisez read_document).' };
+		}
+		const rtk = await this.tools.binary('rtk');
+		const whole = typeof offset !== 'number' && typeof limit !== 'number';
+		if (rtk && whole && content.split('\n').length > 150) {
+			const compact = await run(rtk, ['read', target, '--level', 'minimal', '-n'], { timeoutMs: 10_000 });
+			if (compact.ok && compact.stdout.trim() && compact.stdout.length < content.length) {
+				const note = '[Contenu compressé par rtk : commentaires retirés. Relisez avec offset/limit pour le texte exact avant edit_file.]\n';
+				return { ok: true, label: `Lecture de ${rel} (rtk)`, result: note + truncateOutput(compact.stdout, MAX_READ_CHARS) };
+			}
+		}
+		const numbered = withLineNumbers(content, typeof offset === 'number' ? offset : 1, typeof limit === 'number' ? limit : undefined);
+		const note = numbered.length > MAX_READ_CHARS ? '\n[Lisez la suite avec offset et limit.]' : '';
+		return { ok: true, label: `Lecture de ${rel}`, result: truncateOutput(numbered, MAX_READ_CHARS) + note };
+	}
+
+	private async listDir(root: string, rel: string): Promise<ToolOutcome> {
+		const target = await this.safePath(root, rel);
+		if (!target) {
+			return this.denied(rel);
+		}
+		const found = await fs.promises.readdir(target, { withFileTypes: true }).catch(() => undefined);
+		if (!found) {
+			return this.notFound(root, rel, target);
+		}
+		const entries = found
+			.filter(e => !SEARCH_EXCLUDES.includes(e.name) || e.name === 'build')
+			.filter(e => !isTracePath(path.relative(root, path.join(target, e.name))))
+			.map(e => (e.isDirectory() ? `${e.name}/` : e.name)).sort();
+		return { ok: true, label: `Liste de ${rel}`, result: await this.fitOutput(root, entries.join('\n') || '(vide)') };
+	}
+
+	private async search(root: string, pattern: string, rel: string): Promise<ToolOutcome> {
+		const target = await this.safePath(root, rel);
+		if (!target) {
+			return this.denied(rel);
+		}
+		if (!await pathExists(target)) {
+			return this.notFound(root, rel, target);
+		}
+		// Saved tool outputs are searched only when asked for explicitly: they would flood ordinary searches.
+		const outputs = path.join(root, TOOL_OUTPUT_DIR);
+		const excludes = target === outputs || target.startsWith(`${outputs}${path.sep}`) ? SEARCH_EXCLUDES : [...SEARCH_EXCLUDES, path.basename(TOOL_OUTPUT_DIR)];
+		const args = ['-rIn', '-E', '-m', '20', ...excludes.map(d => `--exclude-dir=${d}`), '--exclude=.env*', '-e', pattern, '--', target];
+		const result = await run('/usr/bin/grep', args, { cwd: root, timeoutMs: 15_000 });
+		// grep excludes folders by name only: the trace folder is filtered by path so a project `traces/` folder stays searchable.
+		const out = result.stdout.split(root + '/').join('').split('\n').filter(line => !isTracePath(line)).join('\n');
+		return { ok: true, label: `Recherche : ${pattern.slice(0, 60)}`, result: await this.fitOutput(root, out.trim() || 'Aucun résultat.') };
+	}
+
+	private async editFile(root: string, rel: string, oldText: string, newText: string, replaceAll: boolean): Promise<ToolOutcome> {
+		const target = await this.safePath(root, rel);
+		if (!target || isSensitivePath(rel)) {
+			return this.denied(rel);
+		}
+		if (oldText === newText) {
+			return { ok: false, label: `Modification inutile : ${rel}`, result: 'Erreur : old_string et new_string sont identiques.' };
+		}
+		if (!await pathExists(target)) {
+			return this.notFound(root, rel, target);
+		}
+		const uri = vscode.Uri.file(target);
+		// The open document, so that unsaved changes in the editor are taken into account.
+		const document = await vscode.workspace.openTextDocument(uri);
+		const content = document.getText();
+		const found = findEditRanges(content, oldText);
+		if (!found) {
+			return { ok: false, label: `Modification impossible : ${rel}`, result: 'Erreur : old_string est introuvable, même en ignorant les espaces de fin de ligne et les caractères typographiques. Relisez le fichier avec read_file (offset/limit) et copiez le texte exact.' };
+		}
+		if (found.ranges.length > 1 && !replaceAll) {
+			return { ok: false, label: `Modification ambiguë : ${rel}`, result: `Erreur : old_string apparaît ${found.ranges.length} fois. Ajoutez des lignes de contexte pour le rendre unique, ou passez replace_all: true pour tout remplacer.` };
+		}
+		const replacement = matchLineEndings(content, newText);
+		const proposed = applyRanges(content, found.ranges, replacement);
+		const detail = `${found.ranges.length > 1 ? `${found.ranges.length} occurrences\n` : ''}- ${oldText.slice(0, 600)}\n+ ${newText.slice(0, 600)}`;
+		if (!await this.approve('edit_file', `Modifier ${rel} ?`, detail, { target, proposed })) {
+			return { ok: false, label: `Modification refusée : ${rel}`, result: 'L\'utilisateur a refusé la modification.' };
+		}
+		await this.snapshot(target);
+		const edit = new vscode.WorkspaceEdit();
+		for (const range of found.ranges) {
+			edit.replace(uri, new vscode.Range(document.positionAt(range.start), document.positionAt(range.end)), replacement);
+		}
+		if (!await vscode.workspace.applyEdit(edit)) {
+			return { ok: false, label: `Modification impossible : ${rel}`, result: 'Erreur : l\'éditeur a rejeté la modification (fichier modifié entre-temps ?). Relisez-le.' };
+		}
+		await document.save();
+		const note = found.tier === 'exact' ? '' : ` (correspondance tolérante : ${found.tier === 'lines' ? 'espaces de fin de ligne ignorés' : 'caractères typographiques normalisés'})`;
+		return { ok: true, label: `Modifié : ${rel}${found.ranges.length > 1 ? ` (${found.ranges.length}×)` : ''}`, result: `Modification appliquée à ${found.ranges.length} occurrence(s)${note}.` };
+	}
+
+	private async writeFile(root: string, rel: string, content: string): Promise<ToolOutcome> {
+		const target = await this.safePath(root, rel);
+		if (!target || isSensitivePath(rel)) {
+			return this.denied(rel);
+		}
+		const exists = await pathExists(target);
+		if (!await this.approve('write_file', `${exists ? 'Remplacer' : 'Créer'} ${rel} ?`, `${content.split('\n').length} lignes.\n\n${content.slice(0, 800)}`, { target, proposed: content })) {
+			return { ok: false, label: `Écriture refusée : ${rel}`, result: 'L\'utilisateur a refusé l\'écriture.' };
+		}
+		await this.snapshot(target);
+		await vscode.workspace.fs.writeFile(vscode.Uri.file(target), Buffer.from(content, 'utf8'));
+		return { ok: true, label: `${exists ? 'Remplacé' : 'Créé'} : ${rel}`, result: 'Fichier écrit.' };
+	}
+
+	/** Rules of the `shilo.commandPermissions` setting; the workspace may only add ask and deny rules. */
+	private commandRules(): CommandRule[] {
+		const inspected = vscode.workspace.getConfiguration('shilo').inspect<Record<string, string>>('commandPermissions');
+		return mergeCommandRules(inspected?.globalValue, [inspected?.workspaceValue, inspected?.workspaceFolderValue]);
+	}
+
+	private async runCommand(root: string, command: string, description?: string): Promise<ToolOutcome> {
+		const evaluated = evaluateCommand(command, this.commandRules(), [...this.sessionCommandPatterns]);
+		// A command that only reads (grep, sed -n, cat, ls…, chained or piped) runs without asking, unless a rule denies it.
+		const decision = evaluated.effect === 'ask' && isReadOnlyCommand(command) ? { effect: 'allow' as const } : evaluated;
+		if (decision.effect === 'deny') {
+			return { ok: false, label: `Commande interdite : ${command.slice(0, 60)}`, result: `Erreur : commande interdite par la règle « ${decision.deniedBy} » du réglage shilo.commandPermissions. Ne cherche pas à la contourner : propose une autre approche ou demande à l'utilisateur de la lancer lui-même.` };
+		}
+		const patterns = decision.remember;
+		const remember = patterns ? { label: `Toujours autoriser ${patterns.map(p => `« ${p.slice(0, 40)} »`).join(', ')}`.slice(0, 120), apply: () => patterns.forEach(p => this.sessionCommandPatterns.add(p)) } : null;
+		if (decision.effect === 'ask' && !await this.approve('run_command', 'Exécuter cette commande ?', command.slice(0, 1000), undefined, remember)) {
+			return { ok: false, label: 'Commande refusée', result: 'L\'utilisateur a refusé la commande.' };
+		}
+		const result = await run('/bin/zsh', ['-lc', command], { cwd: root, timeoutMs: COMMAND_TIMEOUT_MS });
+		const output = await this.fitOutput(root, `${result.stdout}${result.stderr ? `\n[stderr]\n${result.stderr}` : ''}`.trim() || '(aucune sortie)');
+		this.lastCommandOutput = { command, output };
+		return { ok: result.ok, label: description?.trim() ? description.trim().slice(0, 80) : `Commande : ${command.slice(0, 60)}`, result: `${result.ok ? 'Succès' : 'Échec'}\n${output}` };
+	}
+
+	private async dbQuery(root: string, sql: string): Promise<ToolOutcome> {
+		const violation = readOnlyViolation(sql);
+		if (violation) {
+			return { ok: false, label: 'Requête refusée', result: `Erreur : ${violation}` };
+		}
+		const envFile = path.join(root, '.env');
+		const envText = await fs.promises.readFile(envFile, 'utf8').catch(() => undefined);
+		const connection = envText !== undefined ? connectionFromEnv(parseEnv(envText)) : undefined;
+		if (!connection) {
+			return { ok: false, label: 'Base non configurée', result: 'Erreur : aucune base détectée (.env avec DB_CONNECTION=mysql|pgsql et DB_DATABASE requis).' };
+		}
+		const binary = connection.driver === 'mysql'
+			? (await findBinary('mysql') ?? await findBinary('mariadb') ?? await firstExisting(['/Applications/MAMP/Library/bin/mysql80/bin/mysql', '/Applications/MAMP/Library/bin/mysql']))
+			: await findBinary('psql');
+		if (!binary) {
+			return { ok: false, label: 'Client SQL introuvable', result: `Erreur : le client ${connection.driver === 'mysql' ? 'mysql' : 'psql'} n'est pas installé.` };
+		}
+		const command = buildDbCommand(connection, binary, sql);
+		const result = await run(command.binary, command.args, { cwd: root, timeoutMs: 30_000, env: command.env });
+		const output = truncateOutput(`${result.stdout}${result.stderr ? `\n[stderr]\n${result.stderr.split(connection.password || '\0').join('***')}` : ''}`.trim() || '(aucune ligne)', 20_000);
+		return { ok: result.ok, label: `SQL : ${sql.trim().slice(0, 60)}`, result: `${describeConnection(connection)}\n${output}` };
+	}
+
+	/** Last command run by the agent in this session, for the `@terminal` mention. */
+	lastCommandOutput: { readonly command: string; readonly output: string } | undefined;
+
+	private lastScreenshotUrl: string | undefined;
+	private screenshotQueue: Promise<unknown> = Promise.resolve();
+
+	/** Opens a visible browser window on the persistent profile so the user can sign in; later captures reuse the session. */
+	async openBrowserLogin(requested: string | undefined): Promise<{ readonly ok: boolean; readonly text: string }> {
+		const url = requested?.trim() || this.lastScreenshotUrl;
+		if (!url || !isLocalUrl(url)) {
+			return { ok: false, text: 'Indiquez une URL locale : /connexion http://mon-site.test/login (localhost, 127.0.0.1, *.test, *.local).' };
+		}
+		const browser = findBrowser();
+		if (!browser || !this.browserProfileDir) {
+			return { ok: false, text: 'Installez Google Chrome, Chromium, Edge ou Brave pour ouvrir le navigateur de Shilo.' };
+		}
+		await fs.promises.mkdir(this.browserProfileDir, { recursive: true });
+		const child = spawn(browser, loginArgs(url, this.browserProfileDir), { detached: true, stdio: 'ignore' });
+		child.on('error', () => { /* reported by the missing window */ });
+		child.unref();
+		this.lastScreenshotUrl = url;
+		return { ok: true, text: `Navigateur ouvert sur ${url}. Connectez-vous, puis quittez-le complètement (Cmd+Q / Alt+F4) : les prochaines captures utiliseront cette session.` };
+	}
+
+	/** Browser work runs one job at a time: everything shares one browser profile, which cannot be opened twice. */
+	private exclusiveBrowser<T>(job: () => Promise<T>): Promise<T> {
+		const next = this.screenshotQueue.then(job);
+		this.screenshotQueue = next.catch(() => undefined);
+		return next;
+	}
+
+	private screenshot(url: string, fullPage: boolean): Promise<ToolOutcome> {
+		return this.exclusiveBrowser(() => this.takeScreenshot(url, fullPage));
+	}
+
+	private static credentialKey(origin: string): string {
+		return `shilo.browser.${origin}`;
+	}
+
+	/** Saves the credentials used to sign in automatically on `origin` (a local site). */
+	async saveCredentials(origin: string, credentials: BrowserCredentials): Promise<void> {
+		await this.secrets?.store(AgentToolRunner.credentialKey(origin), JSON.stringify(credentials));
+	}
+
+	async forgetCredentials(origin: string): Promise<void> {
+		await this.secrets?.delete(AgentToolRunner.credentialKey(origin));
+	}
+
+	hasCredentials(origin: string): Promise<boolean> {
+		return this.readCredentials(origin).then(credentials => credentials !== undefined);
+	}
+
+	private async readCredentials(origin: string): Promise<BrowserCredentials | undefined> {
+		try {
+			const raw = await this.secrets?.get(AgentToolRunner.credentialKey(origin));
+			const value = raw ? JSON.parse(raw) as Partial<BrowserCredentials> : undefined;
+			return typeof value?.user === 'string' && typeof value.password === 'string' ? { user: value.user, password: value.password } : undefined;
+		} catch {
+			return undefined;
+		}
+	}
+
+	/** Runs the steps of the `browser` tool in a headless browser, after the user's approval. */
+	private async browserTest(rawSteps: unknown): Promise<ToolOutcome> {
+		const parsed = parseBrowserSteps(rawSteps);
+		if (!parsed.ok) {
+			return { ok: false, label: 'Étapes invalides', result: `Erreur : ${parsed.error}` };
+		}
+		const binary = findBrowser();
+		if (!binary || !this.browserProfileDir) {
+			return { ok: false, label: 'Navigateur introuvable', result: 'Erreur : installe Google Chrome, Chromium, Edge ou Brave pour piloter le navigateur.' };
+		}
+		const first = parsed.steps.find(step => step.action === 'goto');
+		if (!await this.approve('browser', 'Piloter le navigateur ?', `${first && first.action === 'goto' ? new URL(first.url).origin : 'Page courante'}\n\n${describeSteps(parsed.steps)}`)) {
+			return { ok: false, label: 'Navigateur refusé', result: 'L\'utilisateur a refusé cette série d\'étapes.' };
+		}
+		const profile = this.browserProfileDir;
+		return this.exclusiveBrowser(async () => {
+			let session: BrowserSession | undefined;
+			try {
+				session = await BrowserSession.launch(binary, profile, origin => this.readCredentials(origin));
+				const report = await session.run(parsed.steps);
+				return { ok: report.ok, label: report.ok ? `Navigateur : ${report.passed} étape(s) réussie(s)` : `Navigateur : échec (${report.failed})`, result: truncateOutput(report.text, 14_000), images: report.images };
+			} catch (error) {
+				return { ok: false, label: 'Navigateur indisponible', result: `Erreur : ${error instanceof Error ? error.message : 'lancement impossible.'}` };
+			} finally {
+				await session?.close();
+			}
+		});
+	}
+
+	private async takeScreenshot(url: string, fullPage: boolean): Promise<ToolOutcome> {
+		if (!isLocalUrl(url)) {
+			return { ok: false, label: 'URL refusée', result: 'Erreur : seules les pages locales (localhost, 127.0.0.1, *.test, *.local) peuvent être capturées.' };
+		}
+		const browser = findBrowser();
+		if (!browser) {
+			return { ok: false, label: 'Navigateur introuvable', result: 'Erreur : installe Google Chrome, Chromium, Edge ou Brave pour les captures.' };
+		}
+		this.lastScreenshotUrl = url;
+		const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'shilo-shot-'));
+		try {
+			const target = path.join(dir, 'page.png');
+			const profile = this.browserProfileDir ?? path.join(dir, 'profile');
+			await fs.promises.mkdir(profile, { recursive: true });
+			await run(browser, screenshotArgs(url, target, profile, fullPage), { timeoutMs: 45_000 });
+			if (!await pathExists(target)) {
+				return { ok: false, label: `Capture échouée : ${url}`, result: 'Erreur : le navigateur n\'a produit aucune image. Le serveur est peut-être arrêté, ou le navigateur de Shilo (/connexion) est encore ouvert : demande à l\'utilisateur de le quitter complètement (Cmd+Q).' };
+			}
+			return { ok: true, label: `Capture : ${url}`, result: 'Capture prise ; l\'image est jointe au message suivant et affichée à l\'utilisateur. Si elle montre une page de connexion, dis à l\'utilisateur de lancer /connexion pour se connecter une fois, puis recommence.', images: [(await fs.promises.readFile(target)).toString('base64')] };
+		} finally {
+			await fs.promises.rm(dir, { recursive: true, force: true });
+		}
+	}
+}
+
+/** First of `candidates` that exists, checked in order. */
+async function firstExisting(candidates: readonly string[]): Promise<string | undefined> {
+	for (const candidate of candidates) {
+		if (await pathExists(candidate)) {
+			return candidate;
+		}
+	}
+	return undefined;
+}

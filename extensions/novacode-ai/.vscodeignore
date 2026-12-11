@@ -1,0 +1,5 @@
+src/**
+tsconfig.json
+scripts/build-icons.ts
+pnpm-lock.yaml
+media/brand/icon-256.png
