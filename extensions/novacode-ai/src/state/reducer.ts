@@ -37,6 +37,15 @@ export interface ToolRecord {
 	readonly repairedBy?: string;
 }
 
+/** What the agent observed at one step, with the phase and time it said it. */
+export interface Insight {
+	readonly text: string;
+	readonly refs: readonly string[];
+	readonly phase: Phase;
+	/** ms since the mission start */
+	readonly t: number;
+}
+
 export interface Repair {
 	readonly target: string;
 	readonly kind: ToolKind;
@@ -93,7 +102,7 @@ export interface MissionState {
 	readonly plan: readonly PlanStepPayload[];
 	readonly tools: readonly ToolRecord[];
 	readonly repairs: readonly Repair[];
-	readonly insights: readonly { readonly text: string; readonly refs: readonly string[] }[];
+	readonly insights: readonly Insight[];
 	readonly diffs: readonly FileDiff[];
 	readonly checks: readonly CheckState[];
 	readonly statusText: string;
@@ -122,6 +131,15 @@ export function initialState(): MissionState {
 		plan: [], tools: [], repairs: [], insights: [], diffs: [], checks: [], statusText: '',
 		usage: { tokens: 0, contextPct: 0 }, timeline: [], pr: undefined, finish: undefined, lastSeq: -1,
 	};
+}
+
+/** The phase the mission is in: the active one, else the last one finished. */
+export function currentPhase(state: MissionState): Phase {
+	const active = PHASES.filter(phase => state.phases[phase].status === 'active');
+	if (active.length) {
+		return active[active.length - 1];
+	}
+	return [...PHASES].reverse().find(phase => state.phases[phase].status === 'done') ?? 'explore';
 }
 
 /** Phase of a tool when no phase.changed says otherwise: read / search → explore, edit → edit, command → verify. */
@@ -287,7 +305,7 @@ export function reduce(state: MissionState, action: Action): MissionState {
 			return tick({ ...base, tools, repairs }, event, t, { kind: current.kind, failed: p.status === 'failed', label: p.summary ?? current.target });
 		}
 		case 'insight':
-			return tick({ ...base, insights: [...base.insights, { text: event.payload.text, refs: event.payload.refs }] }, event, t, { label: event.payload.text });
+			return tick({ ...base, insights: [...base.insights, { text: event.payload.text, refs: event.payload.refs, phase: currentPhase(base), t }] }, event, t, { label: event.payload.text });
 		case 'diff.chunk': {
 			const p = event.payload;
 			const hunk = (previous?: Hunk): Hunk => ({

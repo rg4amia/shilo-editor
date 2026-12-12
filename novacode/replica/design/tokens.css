@@ -1,0 +1,65 @@
+:root {
+  --nc-bg: #0B0D12;
+  --nc-surface: #10131A;
+  --nc-card: #121620;
+  --nc-border: #1C2130;
+  --nc-border-strong: #232B3D;
+  --nc-border-input: #2A3246;
+  --nc-text: #E7EAF0;
+  --nc-text-strong: #F1F3F8;
+  --nc-text-muted: #949CB0;
+  --nc-text-dim: #8089A0;
+  --nc-accent: #7C8DFF;
+  --nc-on-accent: #0B0D12;
+  --nc-success: #4ADE80;
+  --nc-success-bg: #10291B;
+  --nc-warning: #FBBF24;
+  --nc-warning-bg: #1C1710;
+  --nc-danger: #F87171;
+  --nc-danger-bg: #2A1114;
+
+  --nc-font-sans: "Inter", system-ui, sans-serif;
+  --nc-font-mono: "JetBrains Mono", ui-monospace, monospace;
+
+  --nc-space-0: 0px;
+  --nc-space-1: 4px;
+  --nc-space-2: 8px;
+  --nc-space-3: 12px;
+  --nc-space-4: 16px;
+  --nc-space-5: 20px;
+  --nc-space-6: 24px;
+  --nc-space-8: 32px;
+  --nc-space-10: 40px;
+  --nc-space-12: 48px;
+
+  --nc-radius-sm: 6px;
+  --nc-radius-md: 12px;
+  --nc-radius-lg: 14px;
+  --nc-radius-pill: 999px;
+
+  --nc-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --nc-shadow-md: 0 8px 24px rgba(0, 0, 0, 0.30);
+  --nc-shadow-ring: 0 0 0 2px rgba(124, 141, 255, 0.32);
+
+  --nc-motion-appear: 0.5s;
+  --nc-motion-shimmer: 1.6s;
+  --nc-motion-pulse: 1.8s;
+  --nc-motion-orb: 4s;
+  --nc-motion-ease: cubic-bezier(0.2, 0, 0, 1);
+
+  --nc-sidebar-width: 360px;
+  --nc-header-height: 52px;
+  --nc-row-min-height: 44px;
+  --nc-max-content-width: 1120px;
+  --nc-gutter: 16px;
+  --nc-grid: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --nc-motion-appear: 0s;
+    --nc-motion-shimmer: 0s;
+    --nc-motion-pulse: 0s;
+    --nc-motion-orb: 0s;
+  }
+}

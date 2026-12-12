@@ -10,6 +10,9 @@ export function clock(ms: number): string {
 
 /** 38_000 → « 38 s »; 125_000 → « 2 min 5 s » */
 export function duration(ms: number): string {
+	if (ms > 0 && ms < 1000) {
+		return '< 1 s';
+	}
 	const total = Math.max(0, Math.round(ms / 1000));
 	return total < 60 ? `${total} s` : `${Math.floor(total / 60)} min ${total % 60} s`;
 }

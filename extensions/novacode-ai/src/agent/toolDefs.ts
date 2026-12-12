@@ -90,7 +90,7 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
 		content: { type: 'string' },
 	}, ['path', 'content']),
 	fn('read_document', 'Lit le texte d\'un fichier Word (.docx), PDF (.pdf) ou Excel (.xlsx) du projet.', { path: { type: 'string', description: 'Chemin relatif.' } }, ['path']),
-	fn('graph_query', 'Interroge le graphe de connaissances graphify du projet (relations entre fichiers, classes, fonctions). À utiliser en premier pour comprendre l\'architecture ou trouver ce qui dépend de quoi.', {
+	fn('graph_query', 'Interroge le graphe de connaissances graphify du projet (relations entre fichiers, classes, fonctions). À utiliser EN PREMIER, avant find_files et search, pour localiser des fichiers, comprendre l\'architecture ou trouver ce qui dépend de quoi.', {
 		query: { type: 'string', description: 'Question ou noms de symboles, ex. "Booking cancellation".' },
 		mode: { type: 'string', enum: ['query', 'explain'], description: '"explain" détaille un nœud précis (défaut "query").' },
 	}, ['query']),

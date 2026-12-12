@@ -438,6 +438,10 @@ export class AgentToolRunner {
 		}
 		const graph = `${root}/graphify-out/graph.json`;
 		if (!await pathExists(graph)) {
+			// First use in this project: build it now (code only, no model call) instead of failing.
+			await run(graphify, ['update', root], { cwd: root, timeoutMs: 180_000 });
+		}
+		if (!await pathExists(graph)) {
 			return { ok: false, label: 'Graphe absent', result: 'Le graphe n\'existe pas encore (commande « Shilo: Générer le graphe du projet »). Utilisez find_files et search en attendant.' };
 		}
 		const args = explain ? ['explain', query, '--graph', graph] : ['query', query, '--budget', '2500', '--graph', graph];

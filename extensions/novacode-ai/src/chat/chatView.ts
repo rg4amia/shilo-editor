@@ -74,6 +74,12 @@ const LEAN_ROUND_CHARS = 120_000;
 const SYSTEM_PROMPT = [
 	`${BASE_IDENTITY} Tu travailles directement dans le projet de l'utilisateur : tu explores, modifies, exécutes et vérifies. Réponds dans la langue de l'utilisateur, de façon concise et concrète.`,
 
+	`## Observations
+Avant chaque série d'appels d'outils, écris en une ou deux phrases ce que tu viens de constater et ce que tu vas faire ensuite (par exemple : « Le modal utilise un input file simple ; KYCVerification.tsx a déjà un dropzone, je m'en inspire. »). Cite les fichiers par leur nom. Sans formule d'annonce (« Je vais lire… ») : une observation utile, pas un récit.`,
+
+	`## Recherche rapide
+Pour trouver des fichiers ou comprendre qui appelle quoi, commence TOUJOURS par graph_query (graphe graphify : relations entre fichiers, classes, fonctions, avec les chemins exacts), avant find_files, search ou list_dir. Une requête graph_query bien formulée (ex. « MesStagiairesCipController et ses routes ») remplace plusieurs recherches. Lis ensuite seulement les fichiers qu'elle désigne avec read_file. N'utilise find_files et search que si le graphe ne répond pas ou pour un texte exact précis. Ne devine jamais un chemin : si tu ne connais pas l'emplacement exact d'un fichier, cherche son nom avec find_files plutôt que d'essayer des chemins au hasard.`,
+
 	`## Outils
 Les chemins sont relatifs à la racine du projet. Appelle en même temps les outils indépendants.
 - Lecture libre : find_files, list_dir, search, read_file, graph_query (graphe du code), read_document (Word, PDF, Excel), db_query (base réelle du projet, lecture seule), use_skill, search_conversations.

@@ -13,7 +13,9 @@ const MAX_PILLS = 24;
 /** While a patch streams, the card follows the tail of the change (as in the mockup); once done it shows more. */
 const LIVE_DIFF_LINES = 6;
 const DONE_DIFF_LINES = 40;
-const MAX_COMMANDS = 8;
+/** Journal lines shown per phase; older ones fold into a counter so a long mission stays fluent. */
+const MAX_JOURNAL = 14;
+const VERB = { read: 'Lecture', search: 'Recherche', edit: 'Modification', command: 'Commande' };
 export function renderMissionCard(ctx) {
     const { state } = ctx;
     const repairs = state.repairs.length;
@@ -107,14 +109,45 @@ function renderPhase(ctx, phase) {
 function phaseBody(ctx, phase) {
     switch (phase) {
         case 'explore': return exploreBody(ctx);
-        case 'plan': return [renderPlan(ctx)];
+        case 'plan': return [journal(ctx, 'plan'), renderPlan(ctx)];
         case 'edit': return editBody(ctx);
-        case 'verify': return verifyBody(ctx);
+        case 'verify': return [journal(ctx, 'verify')];
     }
+}
+function toolRow(ctx, tool) {
+    // A read or search that finds nothing is exploration, not a failure: neutral, not red.
+    const missing = tool.status === 'failed' && (tool.kind === 'read' || tool.kind === 'search') && /introuvable|not found|n'existe pas|absent/i.test(tool.error ?? '');
+    const mark = missing ? icon('minus', 14) : tool.status === 'running' ? h('span', { class: 'sh-spinner', attrs: { 'aria-hidden': 'true' } })
+        : tool.status === 'repaired' ? icon('refresh', 14)
+            : tool.status === 'ok' ? icon('check', 14)
+                : tool.status === 'cancelled' ? icon('minus', 14) : icon('x', 14);
+    const isPath = tool.kind === 'read' || tool.kind === 'edit';
+    const target = isPath ? basename(tool.target) : tool.target;
+    const result = tool.status === 'running' ? 'en cours' : tool.status === 'cancelled' ? 'interrompu' : tool.error ?? tool.summary ?? '';
+    return h('div', { class: `sh-act is-${missing ? 'missing' : tool.status}${rise(ctx, `tool-${tool.toolId}`)}` }, h('span', { class: 'sh-act-mark' }, mark), h('div', { class: 'sh-act-main' }, h('div', { class: 'sh-act-line' }, h('span', { class: 'sh-act-verb', text: VERB[tool.kind] }), isPath
+        ? button({ class: 'sh-act-link sh-mono', label: `Ouvrir ${tool.target}`, text: target, attrs: { title: tool.target }, onClick: () => ctx.post({ type: 'openFile', path: tool.target }) })
+        : h('span', { class: 'sh-act-target sh-mono', text: target, attrs: { title: tool.target } }), h('span', { class: 'sh-spacer' }), tool.durationMs !== undefined && h('span', { class: 'sh-meta', text: duration(tool.durationMs) })), result && h('div', { class: 'sh-act-result', text: result })));
+}
+function observationRow(ctx, insight, key) {
+    return h('div', { class: `sh-observation${rise(ctx, key)}` }, h('span', { class: 'sh-label', text: 'OBSERVATION' }), h('p', { class: 'sh-observation-text', text: insight.text }));
+}
+/** Actions and observations of one phase in the order they happened; the latest lines only. */
+export function journal(ctx, phase) {
+    const { state } = ctx;
+    const items = [
+        ...state.tools.filter(tool => tool.phase === phase).map((tool) => ({ t: tool.startedAt, tool })),
+        ...state.insights.filter(insight => insight.phase === phase).map((insight) => ({ t: insight.t, insight })),
+    ].sort((a, b) => a.t - b.t);
+    if (items.length === 0) {
+        return false;
+    }
+    const shown = items.slice(-MAX_JOURNAL);
+    const older = items.length - shown.length;
+    return h('div', { class: 'sh-journal', attrs: { role: 'list', 'aria-label': `Actions et observations : ${PHASE_LABEL[phase]}` } }, older > 0 && h('div', { class: 'sh-meta sh-journal-older', text: plural(older, 'étape plus ancienne', 'étapes plus anciennes') }), ...shown.map(item => h('div', { attrs: { role: 'listitem' } }, item.tool ? toolRow(ctx, item.tool) : observationRow(ctx, item.insight, `obs-${phase}-${item.t}`))));
 }
 function exploreBody(ctx) {
     const { state } = ctx;
-    const insight = state.insights.at(-1);
+    const insight = state.insights.filter(entry => entry.phase === 'explore').at(-1);
     const edited = new Set(changedFiles(state));
     const pills = [];
     const add = (path, kind) => {
@@ -130,7 +163,7 @@ function exploreBody(ctx) {
     pills.sort((a, b) => order[a.kind] - order[b.kind]);
     const shown = pills.slice(0, MAX_PILLS);
     return [
-        insight && h('p', { class: 'sh-insight', text: insight.text }),
+        journal(ctx, 'explore'),
         shown.length > 0 && h('div', { class: 'sh-pills', attrs: { role: 'list' } }, ...shown.map(pill => {
             const content = [h('span', { class: `sh-pill-dot is-${pill.kind}`, attrs: { 'aria-hidden': 'true' } }), pill.label];
             return pill.kind === 'package'
@@ -153,16 +186,12 @@ function repairBanner(repair) {
     const text = repair.kind === 'edit' ? `${failureReason(repair)}, relu puis réappliqué` : `${failureReason(repair)}, nouvelle tentative réussie`;
     return h('div', { class: 'sh-banner', attrs: { role: 'status' } }, icon('refresh', 16), h('span', { class: 'sh-banner-text', text }), h('span', { class: 'sh-label', text: 'AUTO' }));
 }
-function failureRow(tool) {
-    return h('div', { class: 'sh-failure' }, icon('x', 14), h('span', { class: 'sh-mono', text: `${basename(tool.target)} — ${tool.error ?? 'échec'}` }));
-}
 function editBody(ctx) {
     const { state } = ctx;
     const repairs = state.repairs.filter(repair => repair.kind === 'edit');
-    const failures = state.tools.filter(tool => tool.phase === 'edit' && tool.status === 'failed');
     return [
         ...repairs.slice(-1).map(repairBanner),
-        ...failures.slice(-3).map(failureRow),
+        journal(ctx, 'edit'),
         ...state.diffs.map(diff => renderDiffCard(ctx, diff)),
         state.diffs.length === 0 && state.phases.edit.status === 'active' && h('p', { class: 'sh-muted', text: 'Préparation du patch…' }),
     ];
@@ -182,14 +211,6 @@ export function renderDiffCard(ctx, diff) {
         code.append(h('div', { class: `sh-diff-line is-${line.op === '+' ? 'add' : line.op === '-' ? 'del' : 'ctx'}` }, h('span', { class: 'sh-diff-gutter', text: `${line.op === ' ' ? '' : line.op}${line.n}` }), h('span', { class: 'sh-diff-text', text: line.text }), last && h('span', { class: 'sh-cursor', attrs: { 'aria-hidden': 'true' } })));
     });
     return h('article', { class: `sh-card sh-diff${rise(ctx, `diff-${diff.path}`)}` }, h('header', { class: 'sh-diff-head' }, icon('file', 15), h('span', { class: 'sh-mono sh-diff-name', text: basename(diff.path), attrs: { title: diff.path } }), h('span', { class: 'sh-add sh-mono', text: `+${stats.added}` }), h('span', { class: 'sh-del sh-mono', text: `−${stats.removed}` }), h('span', { class: 'sh-spacer' }), button({ class: 'sh-link', label: `Ouvrir le diff de ${basename(diff.path)}`, text: 'Ouvrir', onClick: () => ctx.post({ type: 'openDiff', path: diff.path }) })), code, streaming && h('div', { class: 'sh-shimmer-bar', attrs: { 'aria-hidden': 'true' } }));
-}
-function verifyBody(ctx) {
-    const commands = ctx.state.tools.filter(tool => tool.kind === 'command').slice(-MAX_COMMANDS);
-    return commands.map(tool => {
-        const mark = tool.status === 'running' ? h('span', { class: 'sh-spinner', attrs: { 'aria-hidden': 'true' } })
-            : tool.status === 'ok' || tool.status === 'repaired' ? icon('check', 14) : icon('x', 14);
-        return h('div', { class: `sh-command is-${tool.status}` }, mark, h('span', { class: 'sh-mono sh-command-text', text: tool.target }), h('span', { class: 'sh-meta', text: tool.status === 'running' ? 'en cours' : tool.durationMs !== undefined ? duration(tool.durationMs) : '' }), tool.status === 'failed' && tool.error && h('span', { class: 'sh-meta sh-del', text: tool.error }));
-    });
 }
 export function renderStatusLine(ctx) {
     const { state } = ctx;

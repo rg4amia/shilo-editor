@@ -16,6 +16,14 @@ export function initialState() {
         usage: { tokens: 0, contextPct: 0 }, timeline: [], pr: undefined, finish: undefined, lastSeq: -1,
     };
 }
+/** The phase the mission is in: the active one, else the last one finished. */
+export function currentPhase(state) {
+    const active = PHASES.filter(phase => state.phases[phase].status === 'active');
+    if (active.length) {
+        return active[active.length - 1];
+    }
+    return [...PHASES].reverse().find(phase => state.phases[phase].status === 'done') ?? 'explore';
+}
 /** Phase of a tool when no phase.changed says otherwise: read / search → explore, edit → edit, command → verify. */
 export function phaseOfTool(kind) {
     return kind === 'edit' ? 'edit' : kind === 'command' ? 'verify' : 'explore';
@@ -172,7 +180,7 @@ export function reduce(state, action) {
             return tick({ ...base, tools, repairs }, event, t, { kind: current.kind, failed: p.status === 'failed', label: p.summary ?? current.target });
         }
         case 'insight':
-            return tick({ ...base, insights: [...base.insights, { text: event.payload.text, refs: event.payload.refs }] }, event, t, { label: event.payload.text });
+            return tick({ ...base, insights: [...base.insights, { text: event.payload.text, refs: event.payload.refs, phase: currentPhase(base), t }] }, event, t, { label: event.payload.text });
         case 'diff.chunk': {
             const p = event.payload;
             const hunk = (previous) => ({

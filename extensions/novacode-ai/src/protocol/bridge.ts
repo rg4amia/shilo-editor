@@ -17,7 +17,7 @@ const KIND_OF_TOOL: Readonly<Record<string, ToolKind | undefined>> = {
 
 const MAX_HUNK_LINES = 400;
 const MAX_TARGET = 200;
-const MAX_INSIGHT = 180;
+const MAX_INSIGHT = 280;
 
 export function toolKind(name: string): ToolKind | undefined {
 	return KIND_OF_TOOL[name];
@@ -48,14 +48,18 @@ export function statusFor(kind: ToolKind, target: string): string {
 	}
 }
 
-/** First sentence of the agent's text, as the observation shown at the end of the explore phase. */
+/** The first two sentences of what the agent says before acting: its observation at this step. */
 export function insightOf(reply: string): string | undefined {
 	const clean = reply.replace(/```[\s\S]*?```/g, ' ').replace(/[*_`#>]/g, '').replace(/\s+/g, ' ').trim();
 	if (clean.length < 12) {
 		return undefined;
 	}
-	const first = /^.*?[.!?…](?=\s|$)/.exec(clean)?.[0] ?? clean;
-	return first.length > MAX_INSIGHT ? `${first.slice(0, MAX_INSIGHT - 1).trimEnd()}…` : first;
+	const sentences = clean.match(/(?:[^.!?…]|[.!?…](?!\s|$))+(?:[.!?…]+(?=\s|$)|$)/g) ?? [clean];
+	let text = sentences[0].trim();
+	if (sentences[1] && `${text} ${sentences[1].trim()}`.length <= MAX_INSIGHT) {
+		text = `${text} ${sentences[1].trim()}`;
+	}
+	return text.length > MAX_INSIGHT ? `${text.slice(0, MAX_INSIGHT - 1).trimEnd()}…` : text;
 }
 
 export function planFromAgent(steps: readonly { readonly step: string; readonly status: string }[]): PlanStepPayload[] {
@@ -82,6 +86,9 @@ export class MissionEmitter {
 	private phase: Phase | undefined;
 	private readonly doneOnce = new Set<Phase>();
 	private readonly tools = new Map<string, RunningTool>();
+	/** Files the agent read or changed: an observation that names one of them links to it. */
+	private readonly known = new Set<string>();
+	private lastInsight = '';
 	private readonly hunks = new Map<string, HunkRecord>();
 	private hunkCount = 0;
 	private added = 0;
@@ -128,12 +135,15 @@ export class MissionEmitter {
 		this.emit('plan.updated', { steps: planFromAgent(steps) });
 	}
 
-	/** The agent said something before calling tools: its first sentence is the finding of the explore phase. */
-	assistantText(reply: string, refs: readonly string[] = []): void {
-		const insight = this.phase === undefined || this.phase === 'explore' ? insightOf(reply) : undefined;
-		if (insight) {
-			this.emit('insight', { text: insight, refs: [...refs] });
+	/** The agent said something before calling tools: that is its observation at this step, whatever the phase. */
+	assistantText(reply: string, upcoming: readonly string[] = []): void {
+		const insight = insightOf(reply);
+		if (!insight || insight === this.lastInsight) {
+			return;
 		}
+		this.lastInsight = insight;
+		const mentioned = [...this.known, ...upcoming].filter(path => insight.includes(path) || insight.includes(baseName(path)));
+		this.emit('insight', { text: insight, refs: [...new Set(mentioned)] });
 	}
 
 	toolStarted(toolId: string, name: string, args: Record<string, unknown>): void {
@@ -144,6 +154,9 @@ export class MissionEmitter {
 		const target = toolTarget(name, args);
 		this.enter(kind === 'edit' ? 'edit' : kind === 'command' ? 'verify' : 'explore');
 		this.tools.set(toolId, { kind, target, startedAt: this.now(), args });
+		if (kind === 'read' || kind === 'edit') {
+			this.known.add(target);
+		}
 		this.emit('tool.started', { toolId, kind, target });
 		this.emit('status', { text: statusFor(kind, target) });
 	}
