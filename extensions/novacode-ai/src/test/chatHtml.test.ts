@@ -52,3 +52,19 @@ test('panel script is valid JavaScript and offers the skill picker', () => {
 	assert.doesNotThrow(() => new Function(script));
 	assert.deepStrictEqual(['id="skillBtn"', 'id="skillChips"', 'noSkills'].map(part => html.includes(part)), [true, true, true]);
 });
+
+test('cockpit page: stylesheets and module come from the media folder, CSP allows fonts and modules only from cspSource', () => {
+	const html = buildChatHtml('vscode-webview://x', 'NONCE', [], { mediaUri: 'vscode-webview://x/media', theme: 'vscode' });
+	const csp = buildCsp('vscode-webview://x', 'NONCE');
+	assert.deepStrictEqual({
+		theme: html.includes('data-shilo-theme="vscode"'),
+		links: [...html.matchAll(/<link rel="stylesheet" href="(?<href>[^"]+)">/g)].map(m => m.groups!.href),
+		module: /<script type="module" nonce="NONCE" src="vscode-webview:\/\/x\/media\/cockpit\/webview\/main\.js">/.test(html),
+		fonts: csp.includes('font-src vscode-webview://x'),
+		remote: /https?:/.test(html.replace(/https?:\/\/(www\.w3\.org)[^"']*/g, '')),
+	}, {
+		theme: true,
+		links: ['vscode-webview://x/media/tokens.css', 'vscode-webview://x/media/motion.css', 'vscode-webview://x/media/cockpit.css'],
+		module: true, fonts: true, remote: false,
+	});
+});

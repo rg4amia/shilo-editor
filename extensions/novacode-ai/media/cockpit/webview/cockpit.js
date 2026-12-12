@@ -1,0 +1,246 @@
+/*---------------------------------------------------------------------------------------------
+ *  Shilo. Licensed under the MIT License.
+ *--------------------------------------------------------------------------------------------*/
+// The cockpit: owns the state (pure reducer), the three views and the header. The panel script
+// feeds it events; it renders at most once per animation frame.
+import { isCockpitEvent } from "../src/protocol/events.js";
+import { initialState, reduce, reduceAll } from "../src/state/reducer.js";
+import { button, h, icon, replaceChildren } from "./dom.js";
+import { clock } from "./format.js";
+import { renderMissionCard, renderRail, renderStatusLine, renderUserBubble } from "./flux.js";
+import { renderGraphView } from "./graph-view.js";
+import { renderReview } from "./review.js";
+const VIEWS = [{ id: 'flux', label: 'Flux' }, { id: 'graph', label: 'Graphe' }, { id: 'review', label: 'Revue' }];
+const REPLAY_SPEED = 4;
+/** The panel keeps the last events so that the graph timeline can scrub and replay; older ones are dropped. */
+const MAX_EVENTS = 5000;
+export class Cockpit {
+    mainRoot;
+    host;
+    state = initialState();
+    events = [];
+    view = 'flux';
+    followUps = [];
+    toggled = new Map();
+    seen = new Set();
+    selection = { nodeId: undefined };
+    replaying = { head: undefined };
+    graphView = { zoom: 1 };
+    frame = 0;
+    receivedAt = 0;
+    speed = 1;
+    clockTimer;
+    stick = true;
+    active = false;
+    tabs = new Map();
+    header;
+    main;
+    fluxScroll;
+    constructor(headerRoot, mainRoot, host) {
+        this.mainRoot = mainRoot;
+        this.host = host;
+        this.header = this.buildHeader();
+        headerRoot.replaceChildren(this.header);
+        this.main = h('div', { class: 'sh-main', attrs: { role: 'tabpanel', tabindex: -1 } });
+        mainRoot.replaceChildren(this.main);
+        this.syncTabs();
+    }
+    get hasMission() {
+        return this.state.status !== 'idle';
+    }
+    get isRunning() {
+        return this.state.status === 'running';
+    }
+    /** Untrusted input (postMessage): anything that is not a valid event is ignored. */
+    dispatch(raw) {
+        if (!isCockpitEvent(raw)) {
+            return;
+        }
+        this.apply(raw);
+        this.schedule();
+    }
+    /** Replaces the whole state (reload of a stored mission). */
+    load(events) {
+        this.events = events.slice(-MAX_EVENTS);
+        this.state = reduceAll(this.events);
+        this.receivedAt = performance.now();
+        this.speed = 1;
+        this.schedule();
+    }
+    reset() {
+        this.state = initialState();
+        this.events = [];
+        this.toggled.clear();
+        this.seen.clear();
+        this.selection.nodeId = undefined;
+        this.replaying.head = undefined;
+        this.followUps = [];
+        this.view = 'flux';
+        this.stick = true;
+        this.syncTabs();
+        this.schedule();
+    }
+    setFollowUps(items) {
+        this.followUps = items.filter(item => typeof item?.label === 'string' && typeof item?.prompt === 'string').slice(0, 4).map(item => ({ label: item.label.slice(0, 60), prompt: item.prompt.slice(0, 600) }));
+        this.schedule();
+    }
+    /** Speed of the events clock: 1 for a live mission, 4 for a replay of a stored one. */
+    setSpeed(speed) {
+        this.speed = speed;
+    }
+    showView(view) {
+        this.view = view;
+        this.syncTabs();
+        this.schedule();
+    }
+    apply(event) {
+        this.state = reduce(this.state, event);
+        this.events.push(event);
+        if (this.events.length > MAX_EVENTS) {
+            this.events.splice(0, this.events.length - MAX_EVENTS);
+        }
+        this.receivedAt = performance.now();
+        if (event.type === 'mission.started') {
+            this.toggled.clear();
+            this.seen.clear();
+            this.selection.nodeId = undefined;
+            this.replaying.head = undefined;
+            this.followUps = [];
+            this.stick = true;
+        }
+    }
+    liveMs() {
+        return this.state.status === 'running' ? this.state.elapsedMs + (performance.now() - this.receivedAt) * this.speed : this.state.elapsedMs;
+    }
+    context() {
+        return {
+            state: this.state,
+            post: message => this.host.post(message),
+            liveMs: () => this.liveMs(),
+            toggled: this.toggled,
+            toggle: (phase, open) => { this.toggled.set(phase, open); this.schedule(); },
+            seen: this.seen,
+            dispatchLocal: action => { this.state = reduce(this.state, action); this.schedule(); },
+            selection: this.selection,
+            select: nodeId => { this.selection.nodeId = nodeId; this.schedule(); },
+            showView: view => this.showView(view),
+            sendText: text => this.host.sendText(text),
+            replay: () => this.replayTimeline(),
+            replaying: this.replaying,
+        };
+    }
+    replayTimeline() {
+        const total = this.state.elapsedMs;
+        if (total <= 0) {
+            return;
+        }
+        const started = performance.now();
+        const step = () => {
+            const head = (performance.now() - started) * REPLAY_SPEED;
+            this.replaying.head = head >= total ? undefined : head;
+            this.render();
+            if (this.replaying.head !== undefined) {
+                requestAnimationFrame(step);
+            }
+        };
+        this.replaying.head = 0;
+        requestAnimationFrame(step);
+    }
+    schedule() {
+        if (!this.frame) {
+            this.frame = requestAnimationFrame(() => { this.frame = 0; this.render(); });
+        }
+    }
+    buildHeader() {
+        const tablist = h('div', { class: 'sh-tabs', attrs: { role: 'tablist', 'aria-label': 'Vues du cockpit' } });
+        for (const { id, label } of VIEWS) {
+            const tab = button({
+                class: 'sh-tab', text: label, attrs: { role: 'tab', id: `sh-tab-${id}`, 'aria-selected': 'false', tabindex: -1 },
+                onClick: () => this.showView(id),
+                on: {
+                    keydown: event => {
+                        const index = VIEWS.findIndex(entry => entry.id === this.view);
+                        const next = event.key === 'ArrowRight' ? index + 1 : event.key === 'ArrowLeft' ? index - 1 : event.key === 'Home' ? 0 : event.key === 'End' ? VIEWS.length - 1 : undefined;
+                        if (next !== undefined) {
+                            event.preventDefault();
+                            const target = VIEWS[(next + VIEWS.length) % VIEWS.length].id;
+                            this.showView(target);
+                            this.tabs.get(target)?.focus();
+                        }
+                    },
+                },
+            });
+            this.tabs.set(id, tab);
+            tablist.append(tab);
+        }
+        return h('header', { class: 'sh-header' }, h('span', { class: 'sh-orb', attrs: { 'aria-hidden': 'true' } }), h('span', { class: 'sh-brand', text: 'Shilo' }), tablist, h('span', { class: 'sh-spacer' }), h('span', { class: 'sh-header-clock sh-mono', attrs: { hidden: true } }), button({ class: 'sh-icon-btn', label: 'Historique des conversations', onClick: () => this.host.onHistory() }, icon('history', 18)), button({ class: 'sh-icon-btn', label: 'Nouvelle mission', onClick: () => this.host.onNewMission() }, icon('plus', 18)));
+    }
+    syncTabs() {
+        for (const [id, tab] of this.tabs) {
+            const selected = id === this.view;
+            tab.setAttribute('aria-selected', String(selected));
+            tab.tabIndex = selected ? 0 : -1;
+            tab.classList.toggle('is-selected', selected);
+        }
+        this.main.setAttribute('aria-labelledby', `sh-tab-${this.view}`);
+    }
+    render() {
+        const active = this.state.status !== 'idle';
+        if (active !== this.active) {
+            this.active = active;
+            this.host.onActiveChange(active);
+        }
+        const headerClock = this.header.querySelector('.sh-header-clock');
+        if (headerClock) {
+            headerClock.hidden = this.view === 'flux' || !active;
+            headerClock.textContent = `${this.state.status === 'success' ? '✓ ' : ''}${clock(this.liveMs())}`;
+        }
+        if (!active) {
+            replaceChildren(this.main);
+            return;
+        }
+        const ctx = this.context();
+        this.syncClockTimer();
+        if (this.view === 'flux') {
+            this.renderFlux(ctx);
+        }
+        else if (this.view === 'graph') {
+            this.fluxScroll = undefined;
+            const state = this.replaying.head === undefined ? this.state : reduceAll(this.events.filter(event => Date.parse(event.ts) - this.state.startedAtMs <= (this.replaying.head ?? 0) || event.type === 'mission.started'));
+            replaceChildren(this.main, renderGraphView(ctx, state, this.events, this.graphView, () => this.schedule()));
+        }
+        else {
+            this.fluxScroll = undefined;
+            replaceChildren(this.main, renderReview(ctx, this.followUps));
+        }
+    }
+    renderFlux(ctx) {
+        if (!this.fluxScroll || !this.main.contains(this.fluxScroll)) {
+            this.fluxScroll = h('div', { class: 'sh-view sh-flux', on: { scroll: () => { const el = this.fluxScroll; this.stick = el.scrollHeight - el.scrollTop - el.clientHeight < 48; } } });
+            replaceChildren(this.main, this.fluxScroll);
+        }
+        replaceChildren(this.fluxScroll, renderMissionCard(ctx), renderUserBubble(ctx), renderRail(ctx), renderStatusLine(ctx));
+        if (this.stick && this.state.status === 'running') {
+            this.fluxScroll.scrollTop = this.fluxScroll.scrollHeight;
+        }
+    }
+    /** One-second tick for the chrono, only while the mission runs. */
+    syncClockTimer() {
+        if (this.state.status === 'running' && this.clockTimer === undefined) {
+            this.clockTimer = window.setInterval(() => {
+                const live = this.state.status === 'running';
+                for (const element of this.mainRoot.ownerDocument.querySelectorAll('.sh-chrono, .sh-header-clock')) {
+                    element.textContent = clock(this.liveMs());
+                }
+                if (!live && this.clockTimer !== undefined) {
+                    window.clearInterval(this.clockTimer);
+                    this.clockTimer = undefined;
+                }
+            }, 1000);
+        }
+        else if (this.state.status !== 'running' && this.clockTimer !== undefined) {
+            window.clearInterval(this.clockTimer);
+            this.clockTimer = undefined;
+        }
+    }
+}

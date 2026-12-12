@@ -1,0 +1,298 @@
+/* Shilo cockpit components. Colors and shapes come from tokens.css only. Spacing is a 4px grid. */
+
+html.sh-cockpit body { background: var(--sh-bg); color: var(--sh-text); font-family: var(--sh-font-ui); font-size: 13px; }
+.sh-mono { font-family: var(--sh-font-mono); }
+.sh-spacer { flex: 1; }
+.sh-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.sh-muted { color: var(--sh-text-3); margin: 0; }
+.sh-label { font-family: var(--sh-font-mono); font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--sh-text-3); }
+.sh-meta { font-family: var(--sh-font-mono); font-size: 11px; color: var(--sh-text-3); }
+.sh-accent { color: var(--sh-accent); }
+.sh-add { color: var(--sh-success); font-size: 11.5px; }
+.sh-del { color: var(--sh-del); font-size: 11.5px; }
+.sh-ok { color: var(--sh-success); }
+.sh-warn { color: var(--sh-warn); }
+.sh-empty { margin: 24px 12px; color: var(--sh-text-2); text-align: center; line-height: 1.5; }
+.sh-h2 { margin: 0; font: 600 14px var(--sh-font-title); color: var(--sh-text-strong); }
+.sh-h3 { margin: 0; font: 600 13px var(--sh-font-ui); color: var(--sh-text-strong); }
+
+.sh-main :is(button, input, [tabindex], [role='button']):focus-visible, .sh-header :is(button):focus-visible { outline: 2px solid var(--sh-focus); outline-offset: 2px; }
+.sh-main button, .sh-header button { font-family: inherit; }
+
+/* ---------- header ---------- */
+#cockpitHeader { flex: none; }
+.sh-header { display: flex; align-items: center; gap: var(--sh-space-3); padding: 10px var(--sh-gutter); border-bottom: 1px solid var(--sh-border); background: var(--sh-bg); }
+.sh-orb { flex: none; width: 22px; height: 22px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #D7FBFF 0%, var(--sh-accent) 38%, var(--sh-package) 100%); box-shadow: 0 0 14px color-mix(in srgb, var(--sh-accent) 45%, transparent); }
+.sh-brand { font: 600 15px var(--sh-font-title); color: var(--sh-text-strong); }
+.sh-tabs { display: flex; gap: 2px; padding: 3px; border: 1px solid var(--sh-card-border); border-radius: 10px; background: var(--sh-surface); }
+.sh-tab { border: 0; background: none; color: var(--sh-text-2); padding: 4px 12px; border-radius: 8px; font-size: 13px; cursor: pointer; }
+.sh-tab:hover { color: var(--sh-text-strong); }
+.sh-tab.is-selected { background: var(--sh-card-border); color: var(--sh-text-strong); font-weight: 500; }
+.sh-header-clock { font-size: 11.5px; color: var(--sh-accent); }
+.sh-icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 1px solid transparent; border-radius: 8px; background: none; color: var(--sh-text-2); cursor: pointer; }
+.sh-icon-btn:hover:not(:disabled) { background: var(--sh-card-border); color: var(--sh-text-strong); }
+.sh-icon-btn:disabled { opacity: 0.4; cursor: default; }
+
+/* ---------- views ---------- */
+.sh-main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.sh-view { flex: 1; min-height: 0; overflow-y: auto; padding: var(--sh-gutter); display: flex; flex-direction: column; gap: var(--sh-space-3); }
+.sh-card { background: var(--sh-card); border: 1px solid var(--sh-card-border); border-radius: var(--sh-radius-card-lg); }
+.sh-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.sh-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border: 1px solid var(--sh-card-border); border-radius: var(--sh-radius-chip); background: var(--sh-surface); color: var(--sh-text-2); font-size: 12px; }
+.sh-chip-warn { background: var(--sh-warn-bg); border-color: var(--sh-warn-border); color: var(--sh-warn); }
+.sh-chip-button { cursor: pointer; font: inherit; font-size: 12.5px; color: var(--sh-text); }
+.sh-chip-button:hover { border-color: var(--sh-accent); color: var(--sh-accent); }
+.sh-chip-button:first-child { background: var(--sh-accent-bg); border-color: color-mix(in srgb, var(--sh-accent) 40%, transparent); color: var(--sh-accent); }
+.sh-badge { padding: 2px 10px; border-radius: var(--sh-radius-chip); background: var(--sh-accent-bg); color: var(--sh-accent); font-size: 12px; border: 1px solid color-mix(in srgb, var(--sh-accent) 30%, transparent); }
+.sh-link { border: 0; background: none; padding: 2px 4px; color: var(--sh-accent); font-size: 12.5px; cursor: pointer; border-radius: 4px; }
+.sh-link:hover { text-decoration: underline; }
+.sh-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 8px 16px; border: 1px solid var(--sh-card-border); border-radius: 10px; background: var(--sh-surface); color: var(--sh-text-strong); font-size: 13px; font-weight: 500; cursor: pointer; }
+.sh-btn:hover:not(:disabled) { border-color: var(--sh-text-3); }
+.sh-btn:disabled { opacity: 0.45; cursor: default; }
+.sh-btn-primary { background: var(--sh-accent); border-color: var(--sh-accent); color: var(--sh-accent-text); box-shadow: 0 4px 18px color-mix(in srgb, var(--sh-accent) 28%, transparent); }
+.sh-btn-primary:hover:not(:disabled) { border-color: var(--sh-accent); filter: brightness(1.06); }
+.sh-btn-accent { padding: 4px 12px; border-color: color-mix(in srgb, var(--sh-accent) 40%, transparent); background: var(--sh-accent-bg); color: var(--sh-accent); border-radius: 8px; }
+
+/* ---------- mission card ---------- */
+.sh-mission { padding: 14px; display: flex; flex-direction: column; gap: 10px; box-shadow: 0 0 0 1px color-mix(in srgb, var(--sh-accent) 6%, transparent), 0 10px 30px rgba(0, 0, 0, 0.25); }
+.sh-mission-line { display: flex; align-items: center; gap: 6px; }
+.sh-mission-title { margin: 0; font: 600 17px/1.25 var(--sh-font-title); color: var(--sh-text-strong); overflow-wrap: anywhere; }
+.sh-phasebar { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.sh-phasebar-seg { position: relative; height: 4px; border-radius: 99px; background: var(--sh-card-border); overflow: hidden; }
+.sh-phasebar-seg.is-done { background: var(--sh-success); }
+.sh-phasebar-seg.is-active { background: color-mix(in srgb, var(--sh-accent) 35%, var(--sh-card-border)); }
+.sh-phasebar-seg.is-active::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent 0%, var(--sh-accent) 40%, transparent 80%); background-size: 200% 100%; }
+.sh-phase-names { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; font-size: 12.5px; }
+.sh-phase-name { color: var(--sh-text-3); }
+.sh-phase-name.is-done { color: var(--sh-text-2); }
+.sh-phase-name.is-active { color: var(--sh-accent); font-weight: 500; }
+
+/* ---------- user bubble ---------- */
+.sh-user { align-self: flex-end; max-width: 94%; padding: 10px 12px; background: var(--sh-surface); border: 1px solid var(--sh-card-border); border-radius: var(--sh-radius-card-lg); display: flex; flex-direction: column; gap: 8px; }
+.sh-user-text { margin: 0; line-height: 1.45; color: var(--sh-text-strong); overflow-wrap: anywhere; white-space: pre-wrap; }
+.sh-attachment { display: inline-flex; align-items: center; gap: 8px; align-self: flex-start; padding: 4px 8px 4px 4px; border-radius: 8px; background: var(--sh-bg); border: 1px solid var(--sh-border); font-size: 11px; color: var(--sh-text-2); }
+.sh-thumb { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 20px; border-radius: 4px; background: var(--sh-card-border); color: var(--sh-text-2); }
+
+/* ---------- workflow rail ---------- */
+.sh-rail { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.sh-phase { position: relative; display: grid; grid-template-columns: 24px 1fr; column-gap: 8px; padding-bottom: 14px; }
+.sh-phase::before { content: ''; position: absolute; left: 11px; top: 26px; bottom: -2px; width: 0; border-left: 2px solid var(--sh-success); }
+.sh-phase.is-active::before { border-left: 2px dashed var(--sh-card-border); }
+.sh-phase.is-pending::before { border-left: 2px dashed var(--sh-card-border); }
+.sh-phase:last-child::before { display: none; }
+.sh-node { position: relative; width: 24px; height: 24px; }
+.sh-node-dot { position: relative; display: flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--sh-card-border); box-sizing: border-box; color: var(--sh-success); background: var(--sh-bg); }
+.sh-phase.is-done .sh-node-dot { border-color: var(--sh-success); background: var(--sh-success-bg); }
+.sh-phase.is-pending .sh-node-dot { border-style: dashed; border-color: var(--sh-text-3); }
+.sh-phase.is-active .sh-node-dot { border-color: var(--sh-accent); background: var(--sh-accent-bg); }
+.sh-phase.is-active .sh-node-dot::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--sh-accent); }
+.sh-phase.is-active .sh-node-dot::after { content: ''; position: absolute; inset: -2px; border-radius: 50%; border: 2px solid var(--sh-accent); }
+.sh-phase-head { display: flex; align-items: center; gap: 10px; width: 100%; padding: 2px 0 6px; border: 0; background: none; color: inherit; text-align: left; cursor: pointer; border-radius: 6px; }
+.sh-phase-head:disabled { cursor: default; }
+.sh-phase-title { font: 600 15px var(--sh-font-ui); color: var(--sh-text-strong); }
+.sh-phase.is-active .sh-phase-title { color: var(--sh-accent); }
+.sh-phase.is-pending .sh-phase-title { color: var(--sh-text-3); }
+.sh-fold { margin-left: auto; color: var(--sh-text-3); display: inline-flex; transition: transform 0.15s; }
+.sh-fold.is-open { transform: rotate(90deg); }
+.sh-phase-main { min-width: 0; }
+.sh-phase-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.sh-phase-body > * { min-width: 0; }
+.sh-phase-body[hidden] { display: none; }
+.sh-insight { margin: 0; padding: 10px 12px; border: 1px solid var(--sh-card-border); border-radius: var(--sh-radius-card); background: var(--sh-card); line-height: 1.45; color: var(--sh-text-strong); }
+.sh-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.sh-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border: 1px solid var(--sh-card-border); border-radius: var(--sh-radius-pill); background: var(--sh-surface); color: var(--sh-text); font-size: 11px; cursor: pointer; }
+span.sh-pill { cursor: default; }
+button.sh-pill:hover { border-color: var(--sh-accent); }
+.sh-pill-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--sh-text-3); flex: none; }
+.sh-pill-dot.is-modified { background: var(--sh-accent); }
+.sh-pill-dot.is-package { background: var(--sh-package); }
+.sh-plan { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.sh-plan-step { display: flex; align-items: center; gap: 10px; color: var(--sh-text-3); line-height: 1.35; }
+.sh-plan-mark { position: relative; display: inline-flex; align-items: center; justify-content: center; flex: none; width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid var(--sh-text-3); box-sizing: border-box; }
+.sh-plan-step.is-done { color: var(--sh-text-3); }
+.sh-plan-step.is-done .sh-plan-label { text-decoration: line-through; }
+.sh-plan-step.is-done .sh-plan-mark { border: 0; color: var(--sh-success); }
+.sh-plan-step.is-doing { color: var(--sh-text-strong); }
+.sh-plan-step.is-doing .sh-plan-mark { border-color: var(--sh-card-border); }
+.sh-plan-step.is-doing .sh-plan-mark::before { content: ''; position: absolute; inset: -1.5px; border-radius: 50%; border: 2px solid transparent; border-top-color: var(--sh-accent); border-right-color: var(--sh-accent); }
+.sh-banner { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border: 1px solid var(--sh-warn-border); border-radius: 10px; background: var(--sh-warn-bg); color: var(--sh-warn); }
+.sh-banner-text { flex: 1; font-size: 13px; }
+.sh-banner .sh-label { color: var(--sh-warn); }
+.sh-failure { display: flex; align-items: center; gap: 8px; color: var(--sh-del); font-size: 11.5px; }
+.sh-command { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border: 1px solid var(--sh-card-border); border-radius: 10px; background: var(--sh-surface); color: var(--sh-text-2); }
+.sh-command.is-ok, .sh-command.is-repaired { color: var(--sh-success); }
+.sh-command.is-failed { color: var(--sh-del); }
+.sh-command-text { flex: 1; font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sh-spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--sh-card-border); border-top-color: var(--sh-accent); box-sizing: border-box; }
+
+/* ---------- live diff ---------- */
+.sh-diff { overflow: hidden; position: relative; }
+.sh-diff-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; color: var(--sh-text-2); }
+.sh-diff-name { color: var(--sh-text-strong); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sh-diff-code { border-top: 1px solid var(--sh-border); padding: 4px 0 6px; font-size: 11px; line-height: 1.75; overflow-x: auto; background: var(--sh-surface); tab-size: 2; }
+.sh-diff-line { display: flex; min-width: max-content; padding-right: 12px; }
+.sh-diff-gutter { flex: none; width: 44px; padding-right: 8px; text-align: right; color: var(--sh-text-3); user-select: none; }
+.sh-diff-text { white-space: pre; }
+.sh-diff-line.is-add { background: var(--sh-add-bg); color: var(--sh-success); }
+.sh-diff-line.is-del { background: var(--sh-del-bg); color: var(--sh-del); }
+.sh-diff-line.is-ctx { color: var(--sh-text-2); }
+.sh-diff-line.is-add .sh-diff-gutter { color: var(--sh-success); }
+.sh-diff-line.is-del .sh-diff-gutter { color: var(--sh-del); }
+.sh-cursor { display: inline-block; width: 7px; height: 14px; margin-left: 2px; background: var(--sh-accent); align-self: center; }
+.sh-shimmer-bar { height: 2px; background: linear-gradient(90deg, transparent, var(--sh-accent), transparent); background-size: 200% 100%; }
+
+/* ---------- status line ---------- */
+.sh-status { position: sticky; bottom: 0; display: flex; align-items: center; gap: 10px; margin-top: auto; padding: 10px 12px; border-radius: 12px; background: var(--sh-surface); color: var(--sh-text-strong); }
+.sh-status-text { flex: 1; font-size: 13.5px; }
+.sh-hint { font-family: var(--sh-font-mono); font-size: 11px; color: var(--sh-text-3); }
+.sh-dots { display: inline-flex; gap: 4px; }
+.sh-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--sh-accent); opacity: 0.4; }
+.sh-status:not(.is-live) .sh-dots { display: none; }
+
+/* ---------- graph view ---------- */
+.sh-graph-head { display: flex; align-items: center; gap: 10px; }
+.sh-graph-canvas { position: relative; overflow: hidden; background: radial-gradient(circle at 50% 40%, color-mix(in srgb, var(--sh-accent) 6%, var(--sh-card)) 0%, var(--sh-card) 70%), var(--sh-card); }
+.sh-radar { position: absolute; left: 50%; top: 50%; width: 150%; aspect-ratio: 1; margin: -75% 0 0 -75%; background: conic-gradient(from 0deg, transparent 0deg, color-mix(in srgb, var(--sh-accent) 9%, transparent) 40deg, transparent 70deg); pointer-events: none; }
+.sh-graph-svg { position: relative; display: block; width: 100%; height: auto; max-height: 340px; }
+.sh-edge { stroke: var(--sh-accent); stroke-width: 1.4; stroke-dasharray: 3 9; stroke-linecap: round; opacity: 0.85; }
+.sh-edge.is-package { stroke: var(--sh-package); }
+.sh-edge.is-command { stroke: var(--sh-warn); }
+.sh-edge.is-passive { stroke: var(--sh-text-3); stroke-dasharray: 2 5; opacity: 0.55; }
+.sh-gnode { cursor: pointer; outline: none; }
+.sh-gnode rect { fill: var(--sh-surface); stroke: var(--sh-card-border); stroke-width: 1.2; }
+.sh-gnode-label { fill: var(--sh-text); font: 500 11px var(--sh-font-mono); }
+.sh-gnode-caption { fill: var(--sh-text-3); font: 10.5px var(--sh-font-ui); }
+.sh-gnode.is-modified rect { fill: var(--sh-accent-bg); stroke: var(--sh-accent); stroke-width: 1.5; }
+.sh-gnode.is-modified .sh-gnode-label { fill: var(--sh-accent); }
+.sh-gnode.is-package rect { fill: color-mix(in srgb, var(--sh-package) 14%, var(--sh-surface)); stroke: var(--sh-package); }
+.sh-gnode.is-package .sh-gnode-label, .sh-gnode.is-package .sh-gnode-caption { fill: var(--sh-package); }
+.sh-gnode.is-command rect { fill: var(--sh-warn-bg); stroke: var(--sh-warn-border); }
+.sh-gnode.is-command .sh-gnode-label, .sh-gnode.is-command .sh-gnode-caption { fill: var(--sh-warn); }
+.sh-gnode.is-passive rect { stroke-dasharray: 3 3; fill: transparent; }
+.sh-gnode.is-passive .sh-gnode-label { fill: var(--sh-text-2); }
+.sh-gnode.is-selected rect { stroke-width: 2.2; }
+.sh-gnode:focus-visible rect { stroke: var(--sh-focus); stroke-width: 2.4; }
+.sh-zoom { position: absolute; right: 10px; bottom: 10px; display: flex; flex-direction: column; gap: 6px; }
+.sh-zoom .sh-icon-btn { background: var(--sh-surface); border-color: var(--sh-card-border); }
+.sh-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; color: var(--sh-text-2); font-size: 12px; }
+.sh-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.sh-legend-dot { width: 9px; height: 9px; border-radius: 3px; background: var(--sh-text-3); }
+.sh-legend-dot.is-modified { background: var(--sh-accent); }
+.sh-legend-dot.is-package { background: var(--sh-package); }
+.sh-legend-dot.is-command { background: var(--sh-warn); }
+.sh-legend-dash { width: 14px; border-top: 1.5px dashed var(--sh-text-3); }
+.sh-inspector { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.sh-inspector-head { display: flex; align-items: center; gap: 8px; }
+.sh-inspector-title { margin: 0; font-size: 12.5px; font-weight: 500; color: var(--sh-text-strong); overflow-wrap: anywhere; }
+.sh-tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.sh-tile { padding: 8px 10px; border: 1px solid var(--sh-card-border); border-radius: 10px; background: var(--sh-surface); }
+.sh-tile-value { font: 600 20px var(--sh-font-title); color: var(--sh-text-strong); }
+.sh-tile-value.sh-warn { color: var(--sh-warn); }
+.sh-tile-value.sh-ok { color: var(--sh-success); }
+.sh-tile-label { font-size: 12px; color: var(--sh-text-2); }
+.sh-preserved { margin: 0; color: var(--sh-text-2); line-height: 1.4; }
+.sh-timeline { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.sh-timeline-head { display: flex; align-items: center; gap: 8px; }
+.sh-track-wrap { position: relative; height: 28px; }
+.sh-track { position: absolute; left: 0; right: 0; top: 11px; height: 4px; border-radius: 99px; background: var(--sh-card-border); }
+.sh-track-fill { position: absolute; inset: 0 auto 0 0; border-radius: 99px; background: linear-gradient(90deg, var(--sh-success), var(--sh-accent)); }
+.sh-tick { position: absolute; top: -5px; width: 2px; height: 14px; margin-left: -1px; border-radius: 1px; background: var(--sh-text-3); }
+.sh-tick.is-edit { background: var(--sh-accent); }
+.sh-tick.is-command { background: var(--sh-success); }
+.sh-tick.is-package { background: var(--sh-package); }
+.sh-tick.is-warn { background: var(--sh-warn); }
+.sh-playhead { position: absolute; top: -8px; width: 20px; height: 20px; margin-left: -10px; border-radius: 50%; background: var(--sh-accent); box-shadow: 0 0 0 5px color-mix(in srgb, var(--sh-accent) 22%, transparent); }
+.sh-scrub { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.sh-scrub:focus-visible + * { outline: none; }
+.sh-track-wrap:focus-within .sh-playhead { outline: 2px solid var(--sh-focus); outline-offset: 2px; }
+.sh-track-labels { display: flex; justify-content: space-between; font-size: 11px; color: var(--sh-text-3); }
+
+/* ---------- review view ---------- */
+.sh-endcard { padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.sh-endcard.is-success { background: color-mix(in srgb, var(--sh-success) 7%, var(--sh-card)); border-color: color-mix(in srgb, var(--sh-success) 30%, var(--sh-card-border)); }
+.sh-endcard.is-failed { border-color: color-mix(in srgb, var(--sh-del) 40%, var(--sh-card-border)); }
+.sh-endcard.is-warn { background: var(--sh-warn-bg); border-color: var(--sh-warn-border); }
+.sh-endcard-top { display: flex; align-items: center; gap: 12px; }
+.sh-endcard-mark { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 40px; height: 40px; border-radius: 50%; border: 2px solid var(--sh-success); color: var(--sh-success); background: var(--sh-success-bg); }
+.sh-endcard.is-failed .sh-endcard-mark { border-color: var(--sh-del); color: var(--sh-del); background: var(--sh-del-bg); }
+.sh-endcard.is-warn .sh-endcard-mark { border-color: var(--sh-warn); color: var(--sh-warn); background: var(--sh-warn-bg); }
+.sh-endcard.is-running .sh-endcard-mark { border-color: var(--sh-accent); color: var(--sh-accent); background: var(--sh-accent-bg); }
+.sh-endcard-label { color: var(--sh-success); }
+.sh-endcard.is-failed .sh-endcard-label { color: var(--sh-del); }
+.sh-endcard.is-warn .sh-endcard-label { color: var(--sh-warn); }
+.sh-endcard.is-running .sh-endcard-label { color: var(--sh-accent); }
+.sh-endcard-title { margin: 2px 0 0; font: 600 17px/1.25 var(--sh-font-title); color: var(--sh-text-strong); }
+.sh-endcard-summary { margin: 0; line-height: 1.5; color: var(--sh-text); overflow-wrap: anywhere; white-space: pre-wrap; }
+.sh-checks { padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.sh-check-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.sh-check { display: flex; align-items: center; gap: 10px; }
+.sh-check.is-pass svg { color: var(--sh-success); }
+.sh-check.is-warn { color: var(--sh-warn); }
+.sh-check.is-fail { color: var(--sh-del); }
+.sh-hunks { overflow: hidden; }
+.sh-hunks-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px; }
+.sh-file-link { border: 0; background: none; padding: 0; color: var(--sh-text-strong); font-size: 12px; cursor: pointer; }
+.sh-file-link:hover { text-decoration: underline; }
+.sh-hunk { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--sh-border); }
+.sh-hunk-label { font-size: 13px; color: var(--sh-text-strong); overflow-wrap: anywhere; }
+.sh-hunk.is-rejected .sh-hunk-label { text-decoration: line-through; color: var(--sh-text-3); }
+.sh-hunk .sh-icon-btn { width: 30px; height: 30px; border-color: var(--sh-card-border); }
+.sh-accept.is-on { background: var(--sh-success-bg); border-color: var(--sh-success); color: var(--sh-success); }
+.sh-reject.is-on { background: var(--sh-del-bg); border-color: var(--sh-del); color: var(--sh-del); }
+.sh-review-actions-wrap { display: flex; flex-direction: column; gap: var(--sh-space-3); }
+.sh-review-actions { display: grid; grid-template-columns: 1.4fr 1fr; gap: 8px; }
+.sh-followups { display: flex; flex-direction: column; gap: 8px; }
+
+/* ---------- composer (existing controls, restyled; ids and behavior are unchanged) ---------- */
+html.sh-cockpit #composer { margin: 0 var(--sh-gutter) 4px; background: var(--sh-surface); border: 1px solid var(--sh-card-border); border-radius: var(--sh-radius-card-lg); }
+html.sh-cockpit #input { background: transparent; color: var(--sh-text); font-family: var(--sh-font-ui); font-size: 13px; padding: 12px 12px 6px; }
+html.sh-cockpit #input::placeholder { color: var(--sh-text-3); }
+html.sh-cockpit #bar { gap: 6px; padding: 6px 8px 8px; }
+html.sh-cockpit #bar select, html.sh-cockpit .chip, html.sh-cockpit #bar .icon-btn { border: 1px solid var(--sh-card-border); border-radius: 8px; background: var(--sh-card); color: var(--sh-text); font-family: var(--sh-font-ui); font-size: 12.5px; padding: 4px 10px; height: 30px; }
+html.sh-cockpit #bar .icon-btn { width: 30px; min-width: 30px; padding: 0; color: var(--sh-text-2); }
+html.sh-cockpit #bar select:hover, html.sh-cockpit #bar .icon-btn:hover { border-color: var(--sh-text-3); background: var(--sh-card); color: var(--sh-text-strong); }
+html.sh-cockpit #mode.mode-full { background: var(--sh-warn-bg); border-color: var(--sh-warn-border); color: var(--sh-warn); font-weight: 500; }
+html.sh-cockpit .chip { height: auto; padding: 3px 10px; border-radius: var(--sh-radius-chip); font-family: var(--sh-font-mono); font-size: 11.5px; color: var(--sh-accent); background: var(--sh-accent-bg); border-color: color-mix(in srgb, var(--sh-accent) 30%, transparent); }
+html.sh-cockpit .chip.off { color: var(--sh-text-3); background: none; }
+html.sh-cockpit #usage { display: inline-flex; align-items: center; gap: 8px; opacity: 1; color: var(--sh-text-2); font-size: 12px; }
+.sh-gauge { display: inline-block; width: 36px; height: 4px; border-radius: 99px; background: var(--sh-card-border); overflow: hidden; }
+.sh-gauge i { display: block; height: 100%; background: var(--sh-accent); border-radius: 99px; }
+.sh-gauge.is-high i { background: var(--sh-warn); }
+html.sh-cockpit #send, html.sh-cockpit #cancel { width: 34px; height: 34px; inset: auto; position: absolute; top: -4px; left: -4px; border: 1px solid var(--sh-accent); }
+html.sh-cockpit .send-slot { width: 26px; height: 26px; }
+html.sh-cockpit #send { background: var(--sh-accent-bg); color: var(--sh-accent); }
+html.sh-cockpit #send:hover:not(:disabled) { background: var(--sh-accent); color: var(--sh-accent-text); }
+html.sh-cockpit #cancel { background: var(--sh-accent-bg); color: var(--sh-accent); }
+html.sh-cockpit #cancel::after { content: ''; position: absolute; inset: -1px; border-radius: 50%; border: 1px solid var(--sh-accent); pointer-events: none; }
+html.sh-cockpit .hint { color: var(--sh-text-3); opacity: 1; padding: 0 12px 8px; }
+html.sh-cockpit #composer::before { display: none; }
+html.sh-cockpit #env { display: none; }
+html.sh-cockpit #chat { background: var(--sh-bg); }
+html.sh-cockpit #cockpitMain[hidden], html.sh-cockpit #log[hidden] { display: none; }
+html.sh-cockpit #cockpitMain { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+
+/* notices and errors that stay visible while the cockpit hides the legacy log */
+#cockpitNotice { flex: none; max-height: 30vh; overflow-y: auto; margin: 0 var(--sh-gutter) 8px; }
+#cockpitNotice[hidden] { display: none; }
+#cockpitNotice .empty, #cockpitNotice .msg { margin: 0; padding: 8px 12px; border: 1px solid var(--sh-card-border); border-radius: 10px; background: var(--sh-surface); color: var(--sh-text-2); font-size: 12.5px; white-space: pre-wrap; }
+#cockpitNotice .msg.error { border-color: color-mix(in srgb, var(--sh-del) 45%, var(--sh-card-border)); color: var(--sh-text); display: flex; gap: 8px; }
+
+.sh-label .sh-lower { text-transform: none; letter-spacing: 0.02em; }
+
+/* ---------- composer layout: context chip on its own row, every control on one row below ---------- */
+html.sh-cockpit #composer { container-type: inline-size; }
+html.sh-cockpit #bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+html.sh-cockpit #bar > * { flex: none; }
+html.sh-cockpit #bar > .spacer { flex: 1 1 0; min-width: 0; }
+html.sh-cockpit #bar > #ctxChip { order: -1; flex: 1 1 100%; max-width: 100%; min-width: 0; justify-content: flex-start; }
+html.sh-cockpit #ctxChip span { flex: 1; min-width: 0; text-align: left; }
+html.sh-cockpit #ctxChip .ico { flex: none; }
+html.sh-cockpit #bar select { min-width: 0; text-overflow: ellipsis; padding: 4px 8px; }
+html.sh-cockpit #mode { max-width: 11em; }
+html.sh-cockpit #effort { max-width: 5.5em; }
+html.sh-cockpit #model { max-width: 7em; }
+html.sh-cockpit #usage { min-width: 0; font-size: 11.5px; white-space: nowrap; }
+html.sh-cockpit #usage:empty { display: none; }
+html.sh-cockpit .send-slot { margin-left: 4px; }
+@container (max-width: 500px) { html.sh-cockpit #usage .u-text { display: none; } }
+@container (max-width: 400px) { html.sh-cockpit #usage { display: none; } }

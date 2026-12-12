@@ -23,6 +23,7 @@
 		"onCommand:shilo.buildProjectGraph",
 		"onCommand:shilo.reindex",
 		"onCommand:shilo.attachToChat",
+		"onCommand:shilo.replayDemo",
 		"onCommand:shilo.newChat",
 		"onCommand:shilo.showHistory",
 		"onCommand:shilo.showConfig",
@@ -89,6 +90,11 @@
 				"title": "%command.showConfig%",
 				"category": "Shilo",
 				"icon": "$(settings-gear)"
+			},
+			{
+				"command": "shilo.replayDemo",
+				"title": "%command.replayDemo%",
+				"category": "Shilo"
 			}
 		],
 		"viewsContainers": {
@@ -197,6 +203,19 @@
 						]
 					},
 					"markdownDescription": "%config.commandPermissions%"
+				},
+				"shilo.theme": {
+					"type": "string",
+					"enum": [
+						"nebula",
+						"vscode"
+					],
+					"enumDescriptions": [
+						"%config.theme.nebula%",
+						"%config.theme.vscode%"
+					],
+					"default": "nebula",
+					"markdownDescription": "%config.theme%"
 				}
 			}
 		},
@@ -258,9 +277,11 @@
 		]
 	},
 	"scripts": {
-		"compile": "node ../../node_modules/gulp/bin/gulp.js --gulpfile ../../build/gulpfile.extensions.ts compile-extension:novacode-ai",
+		"compile": "node --experimental-strip-types scripts/build-webview.ts && node ../../node_modules/gulp/bin/gulp.js --gulpfile ../../build/gulpfile.extensions.ts compile-extension:novacode-ai",
 		"test": "node --experimental-strip-types --test --test-timeout=15000 src/test/*.test.ts",
-		"build-icons": "node --experimental-strip-types scripts/build-icons.ts"
+		"build-icons": "node --experimental-strip-types scripts/build-icons.ts",
+		"build-webview": "node --experimental-strip-types scripts/build-webview.ts",
+		"check-webview": "node --experimental-strip-types scripts/build-webview.ts --check && tsc -p webview/tsconfig.json"
 	},
 	"devDependencies": {
 		"@resvg/resvg-js": "^2.6.2"

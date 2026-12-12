@@ -25,6 +25,8 @@ import { MAX_STALLED_ROUNDS, gateMessage, harnessPhase, latestTasksProgress } fr
 import { TraceEvent, appendTrace } from '../harness/trace';
 import { FOLLOW_UPS_PROMPT, followUpsInput, parseFollowUps } from './followUps';
 import { buildChatHtml } from './chatHtml';
+import { MissionEmitter } from '../protocol/bridge';
+import { type CockpitEvent, parseEventLines } from '../protocol/events';
 import { COMMAND_DIRS, CustomCommand, expandCustomCommand, toCustomCommands } from './customCommands';
 import { readMarkdownDefinitions } from '../skills/skillLoader';
 import { Attachment, MAX_ATTACHMENTS, MAX_FILE_BYTES, MAX_IMAGE_BYTES, buildUserContent, classifyAttachment, imageFromDataUrl, imageMime, truncateAttachmentText } from './attachments';
@@ -154,6 +156,16 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 	private readonly pending = new Map<string, Attachment>();
 	private cancellation: vscode.CancellationTokenSource | undefined;
 	private view: vscode.WebviewView | undefined;
+	/** Extension folder: source of the cockpit assets (`media`) and of the demo mission (`fixtures`). */
+	private extensionUri: vscode.Uri | undefined;
+	private readonly proposedContent: ProposedContentProvider;
+	/** The mission being shown in the cockpit: the agent loop reports to it, it emits the events. */
+	private mission: MissionEmitter | undefined;
+	/** Events of the current mission, sent again if the panel reloads (bounded). */
+	private missionEvents: CockpitEvent[] = [];
+	/** Messages typed during a mission: they reach the agent at its next step without stopping it. */
+	private guidance: string[] = [];
+	private demoTimers: ReturnType<typeof setTimeout>[] = [];
 	private sessionId = newId();
 	private mode: PermissionMode;
 	private effort: ReasoningEffort;
@@ -207,6 +219,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 		this.mode = isPermissionMode(mode) ? mode : 'ask';
 		this.effort = isReasoningEffort(effort) ? effort : 'default';
 		this.deployment = isValidDeployment(deployment) ? deployment : undefined;
+		this.proposedContent = proposed;
 		this.agentTools = new AgentToolRunner(workspaceIndex.index, tools, skillsRoot, () => this.mode, proposed, query => searchSessions(this.sessions(), query, this.sessionId), (task, agent, token) => this.runSubAgent(task, agent, token), browserProfileDir, secrets);
 		workspaceIndex.onDidChange(() => this.refreshTools());
 	}
@@ -225,6 +238,37 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 		} else {
 			this.pendingView = view;
 		}
+	}
+
+	/** Where the cockpit assets and the demo fixture live (set once by `activate`). */
+	setExtensionUri(uri: vscode.Uri): void {
+		this.extensionUri = uri;
+	}
+
+	/** Replays the demo mission of the mockup in the panel (command « Shilo : Rejouer la démo »), at 4x. */
+	async replayDemo(): Promise<void> {
+		if (!this.extensionUri) {
+			return;
+		}
+		if (this.cancellation) {
+			void vscode.window.showInformationMessage('Une mission est en cours : arrêtez-la avant de rejouer la démo.');
+			return;
+		}
+		const speed = 4;
+		const text = Buffer.from(await vscode.workspace.fs.readFile(vscode.Uri.joinPath(this.extensionUri, 'fixtures', 'dropzone-mission.jsonl'))).toString('utf8');
+		const { events } = parseEventLines(text);
+		if (!events.length) {
+			return;
+		}
+		this.demoTimers.forEach(clearTimeout);
+		this.demoTimers = [];
+		await vscode.commands.executeCommand('shilo.chatView.focus');
+		this.post({ type: 'cockpitSpeed', value: speed });
+		const t0 = Date.parse(events[0].ts);
+		for (const event of events) {
+			this.demoTimers.push(setTimeout(() => this.post({ type: 'cockpit', event }), (Date.parse(event.ts) - t0) / speed));
+		}
+		this.demoTimers.push(setTimeout(() => this.post({ type: 'cockpitSpeed', value: 1 }), (Date.parse(events[events.length - 1].ts) - t0) / speed + 50));
 	}
 
 	/** Starts a new conversation; called by the view title action. */
@@ -251,18 +295,31 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 	resolveWebviewView(view: vscode.WebviewView): void {
 		this.view = view;
 		this.webviewReady = false;
-		view.webview.options = { enableScripts: true, localResourceRoots: [] };
-		const nonce = crypto.randomBytes(16).toString('base64');
-		view.webview.html = buildChatHtml(view.webview.cspSource, nonce, SLASH_COMMANDS);
+		const media = this.extensionUri ? vscode.Uri.joinPath(this.extensionUri, 'media') : undefined;
+		view.webview.options = { enableScripts: true, localResourceRoots: media ? [media] : [] };
+		const render = (): void => {
+			const nonce = crypto.randomBytes(16).toString('base64');
+			const theme = vscode.workspace.getConfiguration('shilo').get<string>('theme') === 'vscode' ? 'vscode' : 'nebula';
+			view.webview.html = buildChatHtml(view.webview.cspSource, nonce, SLASH_COMMANDS, media ? { mediaUri: view.webview.asWebviewUri(media).toString(), theme } : undefined);
+		};
+		render();
 		view.webview.onDidReceiveMessage(message => this.onMessage(message));
 		const subscriptions = [
 			vscode.window.onDidChangeActiveTextEditor(() => this.sendContextInfo()),
 			vscode.window.onDidChangeTextEditorSelection(() => this.sendContextInfo()),
 			view.onDidChangeVisibility(() => this.sendContextInfo()),
 			vscode.workspace.onDidChangeWorkspaceFolders(() => this.sendWorkspace()),
+			vscode.workspace.onDidChangeConfiguration(event => {
+				// A new theme reloads the panel; never in the middle of a turn.
+				if (event.affectsConfiguration('shilo.theme') && !this.cancellation) {
+					this.webviewReady = false;
+					render();
+				}
+			}),
 		];
 		view.onDidDispose(() => subscriptions.forEach(d => d.dispose()));
 		view.onDidDispose(() => {
+			this.demoTimers.forEach(clearTimeout);
 			this.cancellation?.cancel();
 			this.view = undefined;
 			this.webviewReady = false;
@@ -396,6 +453,9 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 				return;
 			case 'ready':
 				this.webviewReady = true;
+				for (const event of this.missionEvents) {
+					this.post({ type: 'cockpit', event });
+				}
 				this.sendContextInfo();
 				this.refreshTools();
 				this.sendSettings();
@@ -411,8 +471,31 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 			case 'testConnection':
 				return this.testConnection();
 			case 'cancel':
+			case 'stop':
 				this.cancellation?.cancel();
 				return;
+			case 'guide':
+				if (typeof m.text === 'string' && m.text.trim() && m.text.length <= MAX_INPUT_CHARS && this.cancellation) {
+					this.guidance.push(m.text.trim());
+					this.mission?.status('Shilo prend en compte votre message');
+				}
+				return;
+			case 'openDiff':
+				if (typeof m.path === 'string') {
+					return this.openMissionDiff(m.path);
+				}
+				return;
+			case 'acceptHunk':
+				return; // accepting keeps the change that is already applied on disk
+			case 'acceptAll':
+				return;
+			case 'rejectHunk':
+				if (typeof m.path === 'string' && typeof (message as { hunkId?: unknown }).hunkId === 'string') {
+					return this.rejectMissionHunk(m.path, (message as { hunkId: string }).hunkId);
+				}
+				return;
+			case 'replay':
+				return this.replayDemo();
 			case 'suggestSkills':
 				if (typeof m.text === 'string') {
 					const names = matchSkills(m.text.slice(0, 2000), this.agentTools.availableSkills()).map(match => match.skill.name);
@@ -1238,7 +1321,112 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 
 	/** Rough token estimate (4 characters per token, images counted as ~1000 tokens). */
 	private postUsage(messages: readonly ChatMessage[]): void {
-		this.post({ type: 'usage', tokens: Math.round(totalChars(messages) / CHARS_PER_TOKEN) });
+		const tokens = Math.round(totalChars(messages) / CHARS_PER_TOKEN);
+		const pct = Math.min(100, Math.round(totalChars(messages) / Math.max(1, this.budgetChars()) * 100));
+		this.post({ type: 'usage', tokens, pct });
+		this.mission?.usage(tokens, pct);
+	}
+
+	private emitCockpit(event: CockpitEvent): void {
+		if (event.type === 'mission.started') {
+			this.missionEvents = [];
+		}
+		this.missionEvents.push(event);
+		if (this.missionEvents.length > 5000) {
+			this.missionEvents.splice(0, this.missionEvents.length - 5000);
+		}
+		this.post({ type: 'cockpit', event });
+	}
+
+	/** Name of the git branch of the project, read from `.git/HEAD` (empty when not a repository). */
+	private async gitBranch(root: string): Promise<string> {
+		try {
+			const head = (await fs.promises.readFile(path.join(root, '.git', 'HEAD'), 'utf8')).trim();
+			return /^ref: refs\/heads\/(?<name>.+)$/.exec(head)?.groups?.name ?? head.slice(0, 8);
+		} catch {
+			return '';
+		}
+	}
+
+	/** Line (1-based) where `newText` starts in a file after an edit, for the diff gutter. */
+	private async editLine(relative: string, newText: string): Promise<number | undefined> {
+		const root = this.root();
+		const file = root ? resolveInside(root, relative) : undefined;
+		if (!file || !newText) {
+			return undefined;
+		}
+		try {
+			if ((await fs.promises.stat(file)).size > 2_000_000) {
+				return undefined;
+			}
+			const content = await fs.promises.readFile(file, 'utf8');
+			const at = content.lastIndexOf(newText);
+			return at < 0 ? undefined : content.slice(0, at).split('\n').length;
+		} catch {
+			return undefined;
+		}
+	}
+
+	private mapFile(relative: string): vscode.Uri | undefined {
+		const root = this.root();
+		const file = root ? resolveInside(root, relative) : undefined;
+		return file ? vscode.Uri.file(file) : undefined;
+	}
+
+	/** « Ouvrir » on a diff: the file before the mission's changes (rebuilt by reverting them) next to the file now. */
+	private async openMissionDiff(relative: string): Promise<void> {
+		const uri = this.mapFile(relative);
+		if (!uri) {
+			return;
+		}
+		const hunks = this.mission?.hunksOf(relative) ?? [];
+		try {
+			let before = (await vscode.workspace.openTextDocument(uri)).getText();
+			let rebuilt = hunks.length > 0;
+			for (const hunk of [...hunks].reverse()) {
+				const at = hunk.oldText !== undefined && hunk.newText ? before.lastIndexOf(hunk.newText) : -1;
+				if (at < 0) {
+					rebuilt = false;
+					break;
+				}
+				before = before.slice(0, at) + (hunk.oldText ?? '') + before.slice(at + hunk.newText.length);
+			}
+			if (rebuilt) {
+				const left = this.proposedContent.set(relative, before);
+				await vscode.commands.executeCommand('vscode.diff', left.uri, uri, `${path.basename(relative)} (avant ↔ après Shilo)`);
+				return;
+			}
+		} catch {
+			// falls through to the git view
+		}
+		await vscode.commands.executeCommand('git.openChange', uri).then(undefined, () => vscode.commands.executeCommand('vscode.open', uri));
+	}
+
+	/** Rejecting a block puts the old text back through a WorkspaceEdit (undoable in the editor). */
+	private async rejectMissionHunk(relative: string, hunkId: string): Promise<void> {
+		const record = this.mission?.hunk(relative, hunkId);
+		const uri = this.mapFile(relative);
+		if (!record || !uri) {
+			return;
+		}
+		if (record.oldText === undefined || !record.newText) {
+			this.post({ type: 'notice', text: 'Ce bloc vient d\'un fichier écrit en entier : utilisez « Annuler ces modifications » pour le retirer.' });
+			return;
+		}
+		const document = await vscode.workspace.openTextDocument(uri);
+		const text = document.getText();
+		const crlf = document.eol === vscode.EndOfLine.CRLF;
+		const find = crlf ? record.newText.replace(/\r?\n/g, '\r\n') : record.newText;
+		const at = text.lastIndexOf(find);
+		if (at < 0) {
+			this.post({ type: 'notice', text: `Le bloc a été modifié depuis : impossible de le rejeter automatiquement dans ${path.basename(relative)}.` });
+			return;
+		}
+		const edit = new vscode.WorkspaceEdit();
+		edit.replace(uri, new vscode.Range(document.positionAt(at), document.positionAt(at + find.length)), crlf ? record.oldText.replace(/\r?\n/g, '\r\n') : record.oldText);
+		if (await vscode.workspace.applyEdit(edit)) {
+			await document.save();
+		}
 	}
 
 	/**
@@ -1621,6 +1809,12 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 			this.post({ type: 'error', text: 'Requête annulée.' });
 			return;
 		}
+		if (!resume && this.mission && !this.mission.isFinished) {
+			this.mission.finish('stopped', 'Remplacée par une nouvelle demande.');
+		}
+		if (!resume) {
+			this.mission = undefined;
+		}
 		await this.runTurn(result.config, startLength, this.history.length - 1, turnContent);
 	}
 
@@ -1667,6 +1861,13 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 			const loopGuard = new LoopGuard();
 			const explore = new ExploreBudget(this.exploreBudget());
 			this.trace({ stage: 'run', name: this.harnessRun ? 'projet' : 'turn', detail: `mode=${this.mode}` });
+			if (!this.mission || this.mission.isFinished) {
+				const projectRoot = this.root();
+				this.mission = new MissionEmitter(event => this.emitCockpit(event));
+				this.guidance = [];
+				this.mission.start({ prompt: questionText, repo: projectRoot ? path.basename(projectRoot) : '', branch: projectRoot ? await this.gitBranch(projectRoot) : '', attachments: [] });
+			}
+			let missionResult: 'success' | 'failed' = 'success';
 			await this.postHarness(false);
 			for (let step = 0; step < maxSteps; step++) {
 				let calls: readonly ToolCall[] = [];
@@ -1676,6 +1877,11 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 				if (totalChars(messages) > Math.min(budget, LEAN_ROUND_CHARS)) {
 					messages = shrinkOlderToolMessages(messages, totalChars(messages) > budget ? 4 : 8);
 					explore.forgetReads();
+				}
+				if (this.guidance.length) {
+					const note: ChatMessage = { role: 'user', content: `Indication de l'utilisateur en cours de mission (à prendre en compte, la tâche continue) :\n${this.guidance.splice(0).join('\n')}` };
+					messages.push(note);
+					this.history.push(note);
 				}
 				this.postUsage(messages);
 				await this.withRetries(config, async () => {
@@ -1741,13 +1947,20 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 				// Read-only tools run in parallel; edits and commands run one at a time, in order, after approval.
 				const parsedCalls = calls.map(call => ({ call, parsed: parseToolCall(call.name, call.arguments) }));
 				const toolIds = parsedCalls.map(({ call }) => `${step}-${call.id}`);
+				this.mission?.assistantText(reply, parsedCalls.flatMap(({ parsed }) => parsed.ok && (parsed.name === 'read_file' || parsed.name === 'read_document') && typeof parsed.args.path === 'string' ? [parsed.args.path] : []));
 				parsedCalls.forEach(({ call, parsed }, i) => {
 					if (parsed.ok && parsed.name === 'update_plan') {
 						this.plan = parsePlanSteps(parsed.args.steps);
 						planUpdated = true;
 						roundsSincePlan = 0;
 						this.post({ type: 'plan', steps: this.plan });
+						if (this.plan) {
+							this.mission?.plan(this.plan);
+						}
 						return;
+					}
+					if (parsed.ok) {
+						this.mission?.toolStarted(toolIds[i], parsed.name, parsed.args);
 					}
 					this.post({ type: 'tool', id: toolIds[i], text: parsed.ok ? `${call.name} ${this.describeArgs(parsed.args)}` : call.name, input: parsed.ok ? JSON.stringify(parsed.args, null, 1).slice(0, 1500) : call.arguments.slice(0, 500) });
 				});
@@ -1775,6 +1988,11 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 					}
 					this.trace({ stage: 'tool', name: parsedCalls[i].call.name, ok: outcome.ok, detail: outcome.label });
 					this.post({ type: 'toolDone', id: toolIds[i], ok: outcome.ok, text: outcome.label, output: outcome.result.slice(0, 2500), images: outcome.images });
+					if (parsedCall.ok && parsedCall.name !== 'update_plan') {
+						const newText = outcome.ok && parsedCall.name === 'edit_file' && typeof parsedCall.args.new_string === 'string' ? parsedCall.args.new_string : '';
+						const line = newText && typeof parsedCall.args.path === 'string' ? await this.editLine(parsedCall.args.path, newText) : undefined;
+						this.mission?.toolFinished(toolIds[i], outcome.ok, outcome.label, line);
+					}
 					const last = i === parsedCalls.length - 1;
 					const remind = last && roundsSincePlan + 1 >= PLAN_REMINDER_ROUNDS && !!this.plan?.some(p => p.status !== 'completed');
 					const nudge = last ? explore.nudge() : undefined;
@@ -1794,6 +2012,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 					this.trace({ stage: 'gate', name: 'loop', ok: false, detail: `${parsedCalls[repeats.indexOf(worstRepeat)].call.name} x${worstRepeat}` });
 					this.history.push({ role: 'assistant', content: `[Arrêt : je répétais le même appel d'outil (${worstRepeat} fois de suite) sans progresser. La tâche n'est pas terminée.]` });
 					this.post({ type: 'error', text: `Shilo tournait en boucle (même appel ${worstRepeat} fois de suite) : arrêt. Reformulez ou précisez la demande.`, canContinue: true });
+					missionResult = 'failed';
 					break;
 				}
 				if (step === maxSteps - 1) {
@@ -1801,12 +2020,15 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 					const remaining = this.plan?.filter(p => p.status !== 'completed').map(p => p.step).join(' ; ');
 					this.history.push({ role: 'assistant', content: `[Limite de ${maxSteps} étapes atteinte : la tâche n'est pas terminée.${remaining ? ` Étapes restantes : ${remaining}.` : ''} Je reprendrai là où je me suis arrêté quand l'utilisateur dira « continuer ».]` });
 					this.post({ type: 'error', text: `Limite de ${maxSteps} étapes atteinte : la tâche n'est pas terminée.`, canContinue: true });
+					missionResult = 'failed';
 				}
 			}
 			const changed = this.agentTools.changedFiles();
 			if (changed.length) {
 				this.post({ type: 'changes', files: changed });
 			}
+			this.guidance = [];
+			this.mission?.finish(missionResult, missionResult === 'success' ? reply || 'Mission terminée.' : 'La mission s\'est arrêtée avant la fin : la tâche n\'est pas terminée.');
 			this.post({ type: 'done', mode: this.mode, spec: this.mode === 'spec' ? specProgress(this.agentTools.changedFiles()) : undefined });
 			this.postUsage([...this.history]);
 			void this.suggestFollowUps(config, question, reply, source.token);
@@ -1819,6 +2041,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 			if (isRetryable(error) && this.history[currentTurnStart] === question) {
 				// Connection problem: keep the question and the completed steps, drop the partial text; « Reprendre » goes on from here.
 				this.resumable = { question, content: turnContent ?? question.content ?? '' };
+				this.mission?.status('Connexion perdue : la mission peut reprendre');
 				this.settlePlan();
 				const changed = this.agentTools.changedFiles();
 				if (changed.length) {
@@ -1828,6 +2051,8 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 				return;
 			}
 			this.settlePlan();
+			this.guidance = [];
+			this.mission?.finish(cancelled ? 'stopped' : 'failed', cancelled ? 'Mission arrêtée à votre demande.' : error instanceof AzureOpenAIError ? error.message : 'Erreur inattendue pendant la mission.');
 			if (keep > currentTurnStart + 1 || reply) {
 				this.history.push({ role: 'assistant', content: `${reply ? `${reply}\n` : ''}[${cancelled ? 'Interrompu par l\'utilisateur' : 'Interrompu par une erreur'} avant la fin de la tâche.]` });
 			} else if (!cancelled) {

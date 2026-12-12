@@ -1,0 +1,37 @@
+/* Shilo cockpit motion. Only transform and opacity are animated (plus background-position for the
+   shimmer gradient, which never triggers layout). prefers-reduced-motion switches everything off. */
+
+@keyframes sh-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+@keyframes sh-pulse { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(1.35); opacity: 0.55; } }
+@keyframes sh-pulse-ring { 0% { transform: scale(1); opacity: 0.55; } 100% { transform: scale(1.9); opacity: 0; } }
+@keyframes sh-breathe { 0%, 100% { transform: scale(1); opacity: 0.92; } 50% { transform: scale(1.1); opacity: 1; } }
+@keyframes sh-rise { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes sh-blink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
+@keyframes sh-spin { to { transform: rotate(360deg); } }
+@keyframes sh-dots { 0%, 80%, 100% { transform: translateY(0); opacity: 0.4; } 40% { transform: translateY(-3px); opacity: 1; } }
+@keyframes sh-flow { to { stroke-dashoffset: -24; } }
+@keyframes sh-radar { to { transform: rotate(360deg); } }
+@keyframes sh-stop-pulse { 0% { transform: scale(1); opacity: 0.5; } 100% { transform: scale(1.5); opacity: 0; } }
+
+.sh-orb { animation: sh-breathe 4s ease-in-out infinite; }
+.sh-rise { animation: sh-rise 0.5s ease-out both; }
+.sh-cursor { animation: sh-blink 1s steps(1) infinite; }
+.sh-spinner { animation: sh-spin 0.9s linear infinite; }
+.sh-plan-step.is-doing .sh-plan-mark::before { animation: sh-spin 0.9s linear infinite; }
+.sh-phasebar-seg.is-active::after, .sh-shimmer-bar { animation: sh-shimmer 1.6s linear infinite; }
+.sh-phase.is-active .sh-node-dot::after { animation: sh-pulse-ring 1.8s ease-out infinite; }
+.sh-phase.is-active .sh-node-dot::before { animation: sh-pulse 1.8s ease-in-out infinite; }
+.sh-status.is-live .sh-dots i { animation: sh-dots 1.2s ease-in-out infinite; }
+.sh-status.is-live .sh-dots i:nth-child(2) { animation-delay: 0.15s; }
+.sh-status.is-live .sh-dots i:nth-child(3) { animation-delay: 0.3s; }
+.sh-edge { animation: sh-flow 1.4s linear infinite; }
+.sh-edge.is-passive { animation: none; }
+.sh-radar { animation: sh-radar 9s linear infinite; }
+#composer.busy #cancel::after { animation: sh-stop-pulse 1.6s ease-out infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+	.sh-orb, .sh-rise, .sh-cursor, .sh-spinner, .sh-plan-step.is-doing .sh-plan-mark::before, .sh-phasebar-seg.is-active::after, .sh-shimmer-bar,
+	.sh-phase.is-active .sh-node-dot::after, .sh-phase.is-active .sh-node-dot::before, .sh-status.is-live .sh-dots i,
+	.sh-edge, .sh-radar, #composer.busy #cancel::after { animation: none !important; }
+	.sh-cursor { opacity: 1; }
+}

@@ -1,0 +1,78 @@
+/* Shilo cockpit design tokens. Theme "nebula" (default, the mockup) or "vscode" (follows the editor theme). */
+
+@font-face { font-family: 'Inter'; font-weight: 400; font-style: normal; font-display: swap; src: url('fonts/Inter-400.woff2') format('woff2'); }
+@font-face { font-family: 'Inter'; font-weight: 500; font-style: normal; font-display: swap; src: url('fonts/Inter-500.woff2') format('woff2'); }
+@font-face { font-family: 'Inter'; font-weight: 600; font-style: normal; font-display: swap; src: url('fonts/Inter-600.woff2') format('woff2'); }
+@font-face { font-family: 'Space Grotesk'; font-weight: 600; font-style: normal; font-display: swap; src: url('fonts/SpaceGrotesk-600.woff2') format('woff2'); }
+@font-face { font-family: 'JetBrains Mono'; font-weight: 400; font-style: normal; font-display: swap; src: url('fonts/JetBrainsMono-400.woff2') format('woff2'); }
+@font-face { font-family: 'JetBrains Mono'; font-weight: 500; font-style: normal; font-display: swap; src: url('fonts/JetBrainsMono-500.woff2') format('woff2'); }
+
+:root {
+	/* surfaces */
+	--sh-bg: #0B0D12;
+	--sh-surface: #10131A;
+	--sh-card: #121620;
+	--sh-border: #1C2130;
+	--sh-card-border: #232B3D;
+	/* text */
+	--sh-text: #E7EAF0;
+	--sh-text-strong: #F1F3F8;
+	--sh-text-2: #949CB0;
+	--sh-text-3: #8089A0;
+	/* states */
+	--sh-accent: #5CE1E6;
+	--sh-accent-bg: #0F2A30;
+	--sh-accent-text: #06292C;
+	--sh-package: #A78BFA;
+	--sh-success: #4ADE80;
+	--sh-success-bg: #10291B;
+	--sh-warn: #FBBF24;
+	--sh-warn-bg: #1C1710;
+	--sh-warn-border: #3A2F14;
+	--sh-del: #F87171;
+	--sh-del-bg: #2A1519;
+	--sh-add-bg: #10291B;
+	--sh-focus: #5CE1E6;
+
+	/* type */
+	--sh-font-ui: 'Inter', var(--vscode-font-family, system-ui, sans-serif);
+	--sh-font-title: 'Space Grotesk', 'Inter', var(--vscode-font-family, system-ui, sans-serif);
+	--sh-font-mono: 'JetBrains Mono', var(--vscode-editor-font-family, ui-monospace, monospace);
+
+	/* shape & rhythm (4px grid) */
+	--sh-space-1: 4px;
+	--sh-space-2: 8px;
+	--sh-space-3: 12px;
+	--sh-space-4: 16px;
+	--sh-gutter: 12px;
+	--sh-radius-card: 12px;
+	--sh-radius-card-lg: 14px;
+	--sh-radius-pill: 6px;
+	--sh-radius-chip: 99px;
+}
+
+/* Theme "vscode": the same roles, mapped on the editor theme variables (light themes included). */
+:root[data-shilo-theme='vscode'] {
+	--sh-bg: var(--vscode-sideBar-background, var(--vscode-editor-background));
+	--sh-surface: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+	--sh-card: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+	--sh-border: var(--vscode-widget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.35)));
+	--sh-card-border: var(--vscode-widget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.35)));
+	--sh-text: var(--vscode-foreground);
+	--sh-text-strong: var(--vscode-foreground);
+	--sh-text-2: var(--vscode-descriptionForeground);
+	--sh-text-3: var(--vscode-descriptionForeground);
+	--sh-accent: var(--vscode-textLink-foreground, #3794ff);
+	--sh-accent-bg: color-mix(in srgb, var(--sh-accent) 16%, transparent);
+	--sh-accent-text: var(--vscode-button-foreground, #fff);
+	--sh-package: var(--vscode-charts-purple, #b180d7);
+	--sh-success: var(--vscode-testing-iconPassed, var(--vscode-charts-green, #388a34));
+	--sh-success-bg: color-mix(in srgb, var(--sh-success) 14%, transparent);
+	--sh-warn: var(--vscode-editorWarning-foreground, var(--vscode-charts-yellow, #bf8803));
+	--sh-warn-bg: color-mix(in srgb, var(--sh-warn) 12%, transparent);
+	--sh-warn-border: color-mix(in srgb, var(--sh-warn) 35%, transparent);
+	--sh-del: var(--vscode-editorError-foreground, var(--vscode-charts-red, #f14c4c));
+	--sh-del-bg: var(--vscode-diffEditor-removedLineBackground, color-mix(in srgb, var(--sh-del) 16%, transparent));
+	--sh-add-bg: var(--vscode-diffEditor-insertedLineBackground, color-mix(in srgb, var(--sh-success) 16%, transparent));
+	--sh-focus: var(--vscode-focusBorder);
+}

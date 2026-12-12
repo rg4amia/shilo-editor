@@ -1,0 +1,5 @@
+Fonts bundled for the Shilo cockpit, all under the SIL Open Font License 1.1 (https://openfontlicense.org):
+- Inter (c) 2016 The Inter Project Authors - https://github.com/rsms/inter
+- Space Grotesk (c) 2020 The Space Grotesk Project Authors - https://github.com/floriankarsten/space-grotesk
+- JetBrains Mono (c) 2020 The JetBrains Mono Project Authors - https://github.com/JetBrains/JetBrainsMono
+Latin subsets, woff2, from the @fontsource packages.

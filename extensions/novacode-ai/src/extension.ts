@@ -27,6 +27,7 @@ export function activate(context: vscode.ExtensionContext): void {
 	const workspaceIndex = new WorkspaceIndex();
 	const proposed = new ProposedContentProvider();
 	const chat = new ShiloChatViewProvider(tools, workspaceIndex, vscode.Uri.joinPath(context.extensionUri, 'skills').fsPath, context.workspaceState, context.globalState, proposed, vscode.Uri.joinPath(context.globalStorageUri, 'browser').fsPath, context.secrets, vscode.Uri.joinPath(context.globalStorageUri, 'snapshots').fsPath);
+	chat.setExtensionUri(context.extensionUri);
 	const models = new AzureModelProvider();
 	context.subscriptions.push(
 		vscode.workspace.onDidChangeWorkspaceFolders(migrateWorkspaceFolders),
@@ -44,6 +45,7 @@ export function activate(context: vscode.ExtensionContext): void {
 		workspaceIndex,
 		vscode.commands.registerCommand('shilo.reindex', () => workspaceIndex.rebuild()),
 		vscode.window.registerWebviewViewProvider(ShiloChatViewProvider.viewType, chat, { webviewOptions: { retainContextWhenHidden: true } }),
+		vscode.commands.registerCommand('shilo.replayDemo', () => chat.replayDemo()),
 		vscode.commands.registerCommand('shilo.openChat', () => vscode.commands.executeCommand('shilo.chatView.focus')),
 		vscode.commands.registerCommand('shilo.newChat', async () => {
 			await vscode.commands.executeCommand('shilo.chatView.focus');

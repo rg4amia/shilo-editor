@@ -15,7 +15,9 @@ export function buildCsp(cspSource: string, nonce: string): string {
 	return [
 		`default-src 'none'`,
 		`style-src ${cspSource} 'nonce-${nonce}'`,
-		`script-src 'nonce-${nonce}'`,
+		`font-src ${cspSource}`,
+		// cspSource: the cockpit is loaded as ES modules, whose imports are not covered by the nonce.
+		`script-src 'nonce-${nonce}' ${cspSource}`,
 		`img-src ${cspSource} data:`,
 		`connect-src 'none'`,
 		`form-action 'none'`,
@@ -25,8 +27,11 @@ export function buildCsp(cspSource: string, nonce: string): string {
 const STYLE = String.raw`
 	body { margin: 0; padding: 0; height: 100vh; display: flex; flex-direction: column; font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); color: var(--vscode-foreground); }
 	button:focus-visible, textarea:focus-visible, select:focus-visible, input:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
-	.view-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px; }
-	.view-head h3 { flex: 1; margin: 0; font-size: 1em; font-weight: 600; }
+	.view-head { display: flex; align-items: center; gap: var(--shilo-spa<<<<<e-2); min-height: 40px; box-sizing: border-box; padding: var(--shilo-space-2) var(--shilo-space-3); }
+	.view-head:has(> h3) { border-bottom: 1px solid var(--shilo-border); }
+	.view-head h3 { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1.05em; font-weight: 500; color: var(--vscode-foreground); }
+	.view-head .icon-btn { min-width: 28px; height: 28px; border-radius: var(--shilo-radius-md); }
+	.view-head .icon-btn .ico { width: 18px; height: 18px; }
 	.muted { color: var(--vscode-descriptionForeground); }
 	.home { min-height: 100%; display: flex; flex-direction: column; }
 	.home .section-title { font-size: 0.85em; padding: 0 6px 4px; }
@@ -76,7 +81,7 @@ const STYLE = String.raw`
 	.msg.user:hover .rewind, .msg.user .rewind:focus-visible { opacity: 1; }
 	.msg.user .thumbs { display: flex; gap: 4px; margin-top: 6px; flex-wrap: wrap; }
 	.msg.user .thumbs img { max-height: 80px; max-width: 140px; border-radius: 4px; border: 1px solid var(--vscode-panel-border); }
-	.msg.assistant { position: relative; padding-left: 18px; margin: 0 0 var(--shilo-space-2); overflow-wrap: break-word; line-height: 1.6; }
+	.msg.assistant { position: relative; padding-left: 18px; margin: 0 0 var(--shilo-space-1); overflow-wrap: break-word; line-height: 1.5; }
 	.msg.assistant::before { content: ''; position: absolute; left: 3px; top: 0.62em; width: 6px; height: 6px; border-radius: 50%; background: var(--shilo-fg-muted); opacity: 0.6; }
 	.msg.assistant.live::before { left: 2px; top: 0.55em; width: 8px; height: 8px; background: var(--shilo-accent); opacity: 1; box-shadow: 0 0 0 0 color-mix(in srgb, var(--shilo-accent) 60%, transparent); animation: live-dot 1.2s ease-in-out infinite; }
 	.msg.assistant.live > div:last-child:not(.codeblock):not(.gap)::after { content: ''; display: inline-block; width: 0.45em; height: 1.05em; margin-left: 2px; vertical-align: text-bottom; background: currentColor; opacity: 0.7; animation: blink 1s steps(1) infinite; }
@@ -95,7 +100,7 @@ const STYLE = String.raw`
 	.ico.sm { width: 14px; height: 14px; }
 	.spin { animation: spin 1s linear infinite; }
 	.msg div { white-space: pre-wrap; }
-	.msg .gap { height: 0.55em; }
+	.msg .gap { height: 0.3em; }
 	.msg h3, .msg h4, .msg h5 { margin: var(--shilo-space-4) 0 var(--shilo-space-1); font-weight: 600; line-height: 1.3; }
 	.msg h3 { font-size: 1.25em; padding-bottom: 4px; border-bottom: 1px solid var(--shilo-border); }
 	.msg h4 { font-size: 1.1em; }
@@ -137,7 +142,8 @@ const STYLE = String.raw`
 	.msg code.link:hover .base { text-decoration: underline; }
 	.msg pre code { padding: 0; border: none; background: none; font-size: inherit; }
 	.msg td code, .msg th code { white-space: nowrap; }
-	.msg-actions { display: flex; gap: 2px; margin: -2px 0 var(--shilo-space-3) 14px; opacity: 0; transition: opacity var(--shilo-dur-fast) var(--shilo-ease-out); }
+	.msg-actions > * { position: relative; top: -26px; background: var(--vscode-sideBar-background, var(--vscode-editor-background)); }
+	.msg-actions { display: flex; justify-content: flex-end; gap: 2px; height: 0; margin: 0; position: relative; z-index: 1; opacity: 0; transition: opacity var(--shilo-dur-fast) var(--shilo-ease-out); }
 	.msg.assistant:hover + .msg-actions, .msg-actions:hover, .msg-actions:focus-within, .msg-actions.latest { opacity: 1; }
 	.icon-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 22px; height: 22px; box-sizing: border-box; padding: 0 4px; border: none; border-radius: var(--shilo-radius-sm); background: none; color: var(--shilo-fg-muted); cursor: pointer; font: inherit; }
 	.icon-btn .ico { width: 14px; height: 14px; }
@@ -223,8 +229,10 @@ const STYLE = String.raw`
 	.followups button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
 	body.vscode-high-contrast .followups button, body.vscode-high-contrast-light .followups button { border-color: var(--vscode-contrastBorder); background: none; }
 	.card .actions { display: flex; gap: 6px; margin-top: 6px; flex-wrap: wrap; }
-	.activity { margin: 0 0 var(--shilo-space-2) 18px; animation: rise var(--shilo-dur-base) var(--shilo-ease-out); }
-	.act-head { display: flex; align-items: center; gap: 6px; width: calc(100% + 6px); box-sizing: border-box; margin-left: -6px; padding: 3px 6px; border: none; border-radius: var(--shilo-radius-sm); background: none; color: var(--shilo-fg-muted); font: inherit; font-size: var(--shilo-font-size-sm); text-align: left; cursor: pointer; }
+	.activity { margin: 0 0 var(--shilo-space-1) 18px; padding: 1px; border: 1px solid var(--shilo-border); border-radius: var(--shilo-radius-lg); background: var(--shilo-fill-subtle); transition: border-color var(--shilo-dur-base) var(--shilo-ease-out), background var(--shilo-dur-base) var(--shilo-ease-out); animation: rise var(--shilo-dur-base) var(--shilo-ease-out); }
+	.activity.running { border-color: color-mix(in srgb, var(--shilo-link) 45%, var(--shilo-border)); }
+	.activity.has-error:not(.running) { border-color: color-mix(in srgb, var(--shilo-error) 45%, var(--shilo-border)); }
+	.act-head { display: flex; align-items: center; gap: 6px; width: 100%; box-sizing: border-box; margin: 0; padding: 3px 8px; border: none; border-radius: var(--shilo-radius-md); background: none; color: var(--shilo-fg-muted); font: inherit; font-size: var(--shilo-font-size-sm); text-align: left; cursor: pointer; }
 	.act-head:hover { background: var(--shilo-fill-hover); color: var(--vscode-foreground); }
 	.act-head .chev { width: 12px; height: 12px; transition: transform var(--shilo-dur-fast) var(--shilo-ease-out); }
 	.activity.open > .act-head .chev { transform: rotate(90deg); }
@@ -238,9 +246,11 @@ const STYLE = String.raw`
 	.act-time { flex: none; opacity: 0.7; font-variant-numeric: tabular-nums; }
 	.act-body, .act-detail { display: grid; grid-template-rows: 0fr; transition: grid-template-rows var(--shilo-dur-base) var(--shilo-ease-out); }
 	.activity.open > .act-body, .act-row.open > .act-detail { grid-template-rows: 1fr; }
-	.act-list { min-height: 0; overflow: hidden; margin: 0 0 0 6px; padding: 0 0 0 6px; border-left: 1px solid var(--shilo-border); list-style: none; }
+	.act-list { min-height: 0; overflow: hidden; margin: 0 8px; padding: 0; list-style: none; }
+	.activity.open > .act-body > .act-list { border-top: 1px solid var(--shilo-border); }
+	.act-row + .act-row { border-top: 1px dashed color-mix(in srgb, var(--shilo-border) 60%, transparent); }
 	.act-row { display: grid; grid-template-columns: minmax(0, 1fr) 24px; align-items: center; animation: rise var(--shilo-dur-base) var(--shilo-ease-out); }
-	.act-line { grid-column: 1; display: flex; align-items: center; gap: 6px; min-width: 0; padding: 2px 6px; border: none; border-radius: var(--shilo-radius-sm); background: none; color: var(--vscode-foreground); font: inherit; font-size: var(--shilo-font-size-sm); text-align: left; cursor: pointer; }
+	.act-line { grid-column: 1; display: flex; align-items: center; gap: 8px; min-width: 0; padding: 3px 6px; border: none; border-radius: var(--shilo-radius-sm); background: none; color: var(--vscode-foreground); font: inherit; font-size: var(--shilo-font-size-sm); text-align: left; cursor: pointer; }
 	.act-line:hover { background: var(--shilo-fill-hover); }
 	.act-line .kind { width: 14px; height: 14px; color: var(--shilo-fg-muted); }
 	.act-label { flex: none; color: var(--shilo-fg-muted); }
@@ -368,6 +378,9 @@ const BODY = String.raw`
 	</div>
 </template>
 <section id="chat" aria-label="Conversation">
+	<div id="cockpitHeader"></div>
+	<div id="cockpitMain" hidden></div>
+	<div id="cockpitNotice" hidden></div>
 	<div id="log" role="log" aria-live="polite"></div>
 	<div id="srStatus" class="sr-only" role="status" aria-live="polite"></div>
 	<div id="netBanner" role="status" aria-live="polite" hidden><span id="netText"></span><span class="spacer"></span></div>
@@ -524,6 +537,35 @@ const SCRIPT = String.raw`
 	const $ = (id) => document.getElementById(id);
 	const log = $('log'), input = $('input'), send = $('send'), cancel = $('cancel'), popup = $('popup'), composer = $('composer');
 	const MODES = ['plan', 'spec', 'ask', 'acceptEdits', 'full'];
+	const MAX_GUIDE = 4000;
+	const PLACEHOLDER = input.placeholder;
+	// ---------- mission cockpit (loaded as a module; events that arrive before it is ready are queued) ----------
+	let cockpit = null, cockpitActive = false;
+	const cockpitQueue = [];
+	function setCockpitActive(active) {
+		cockpitActive = active;
+		$('log').hidden = active; $('cockpitMain').hidden = !active;
+		if (!active) { $('cockpitNotice').hidden = true; $('cockpitNotice').textContent = ''; }
+	}
+	/** Notices and errors stay visible during a mission: they move under the cockpit instead of the hidden log. */
+	function showInCockpitNotice(el) {
+		const box = $('cockpitNotice');
+		box.textContent = ''; box.appendChild(el); box.hidden = false;
+	}
+	const cockpitHost = {
+		post: (message) => vscode.postMessage(message),
+		sendText: (text) => { if (!busy) { input.value = text; resize(); submit(); } },
+		onHistory: () => showView('history'),
+		onNewMission: () => newChat(),
+		onActiveChange: (active) => { if (active !== cockpitActive) { setCockpitActive(active); } },
+	};
+	function mountCockpit() {
+		if (cockpit || !window.ShiloCockpit) { return; }
+		cockpit = window.ShiloCockpit.mount($('cockpitHeader'), $('cockpitMain'), cockpitHost);
+		for (const event of cockpitQueue.splice(0)) { cockpit.dispatch(event); }
+	}
+	mountCockpit();
+	window.addEventListener('shilo-cockpit-ready', mountCockpit);
 	const MODE_LABELS = { plan: 'Plan', spec: 'Spec', ask: 'Demander', acceptEdits: 'Modifs auto', full: 'Accès complet' };
 	const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
 	const MAX_DATA_URL = 5000000;
@@ -782,7 +824,7 @@ const SCRIPT = String.raw`
 		body.appendChild(t); el.appendChild(body);
 		return body;
 	}
-	function notice(text) { const el = add('', text); el.className = 'empty'; return el; }
+	function notice(text) { const el = add('', text); el.className = 'empty'; if (cockpitActive) { showInCockpitNotice(el); } return el; }
 	// Autoscroll only while the reader is already at the bottom.
 	log.addEventListener('scroll', () => { stick = log.scrollHeight - log.scrollTop - log.clientHeight < 48; }, { passive: true });
 	function scrollDown(force) { if (force || stick) { log.scrollTop = log.scrollHeight; stick = true; } }
@@ -976,6 +1018,7 @@ const SCRIPT = String.raw`
 	function settleTools() { for (const item of toolEls.values()) { if (item.ok === undefined) { finishToolRow(item, false, 'Interrompu', ''); } } }
 	function setBusy(value) {
 		busy = value;
+		input.placeholder = value && cockpit && cockpit.isRunning ? 'Guider Shilo pendant qu\'il travaille…  (/ commandes, @ fichiers)' : PLACEHOLDER;
 		composer.classList.toggle('busy', value); document.body.classList.toggle('busy', value); send.inert = value; cancel.inert = !value;
 		if (!value) { settleTools(); pausePlan(); }
 		updateSend();
@@ -985,7 +1028,17 @@ const SCRIPT = String.raw`
 	// ---------- composer ----------
 	function submit() {
 		const text = input.value.trim();
-		if (!text || busy) { return; }
+		if (!text) { return; }
+		if (busy) {
+			// During a mission, a message guides the agent without stopping it.
+			if (cockpit && cockpit.isRunning && text.length <= MAX_GUIDE) {
+				remember(text); input.value = ''; resize();
+				vscode.postMessage({ type: 'guide', text });
+				const ack = document.createElement('div'); ack.className = 'empty'; ack.textContent = 'Message transmis : Shilo en tient compte à la prochaine étape.';
+				showInCockpitNotice(ack);
+			}
+			return;
+		}
 		closePopup(); clearFollowUps();
 		if (runPanelCommand(text)) { remember(text); input.value = ''; resize(); return; }
 		remember(text);
@@ -1019,6 +1072,8 @@ const SCRIPT = String.raw`
 			$('showAll').addEventListener('click', () => showView('history'));
 			renderRecent();
 		}
+		if (cockpit) { cockpit.reset(); }
+		setCockpitActive(false);
 		current = null; raw = ''; planEl = null; hudEl = null; lastActions = null; lastAssistant = null; resumeBtn = null; activity = null; renderQueued = false; stick = true; toolEls.clear(); setBusy(false); banner('');
 		$('usage').textContent = '';
 	}
@@ -1562,11 +1617,18 @@ const SCRIPT = String.raw`
 		const m = event.data;
 		if (!m || typeof m.type !== 'string') { return; }
 		switch (m.type) {
+			case 'cockpit':
+				if (m.event && m.event.type === 'mission.started') { setCockpitActive(true); }
+				if (cockpit) { cockpit.dispatch(m.event); } else if (cockpitQueue.length < 5000) { cockpitQueue.push(m.event); }
+				break;
+			case 'cockpitSpeed': if (cockpit) { cockpit.setSpeed(Number(m.value) || 1); } break;
 			case 'delta':
+				if (cockpitActive) { break; }
 				if (!current) { newAssistant(); }
 				raw += String(m.text); queueRender();
 				break;
 			case 'tool': {
+				if (cockpitActive) { break; }
 				dropEmptyAssistant();
 				const input = m.input ? String(m.input) : '';
 				const g = activityGroup();
@@ -1575,12 +1637,13 @@ const SCRIPT = String.raw`
 				break;
 			}
 			case 'toolDone': {
+				if (cockpitActive) { break; }
 				const item = toolEls.get(m.id);
 				if (item && item.ok === undefined) { finishToolRow(item, !!m.ok, String(m.text || ''), m.output ? String(m.output) : '', m.images); }
 				if (!current) { newAssistant(); }
 				break;
 			}
-			case 'plan': dropEmptyAssistant(); renderPlan(m.steps); break;
+			case 'plan': if (cockpitActive) { break; } dropEmptyAssistant(); renderPlan(m.steps); break;
 			case 'harness': renderHud(m); break;
 			case 'changes': {
 				dropEmptyAssistant();
@@ -1596,7 +1659,10 @@ const SCRIPT = String.raw`
 				card.appendChild(actions); log.appendChild(card); scrollDown();
 				break;
 			}
-			case 'followUps': showFollowUps(m.items); break;
+			case 'followUps':
+				showFollowUps(m.items);
+				if (cockpit) { cockpit.setFollowUps((Array.isArray(m.items) ? m.items : []).filter((i) => i && typeof i.label === 'string' && typeof i.prompt === 'string')); }
+				break;
 			case 'checkpoint': if (typeof m.id === 'string') { setCheckpoint(lastUser, m.id); } break;
 			case 'checkpointFailed': { const b = lastUser && lastUser.querySelector('.rewind'); if (b) { b.remove(); } break; }
 			case 'prefill': if (typeof m.text === 'string') { input.value = m.text; resize(); input.focus(); } break;
@@ -1619,6 +1685,7 @@ const SCRIPT = String.raw`
 			case 'error': {
 				dropEmptyAssistant();
 				const el = addError(String(m.text)); setBusy(false);
+				if (cockpitActive) { showInCockpitNotice(el.parentNode); }
 				if (resumeBtn) { resumeBtn.remove(); resumeBtn = null; }
 				if (m.resumable) {
 					banner(navigator.onLine ? '' : 'Hors ligne : la connexion Internet est coupée.');
@@ -1650,8 +1717,14 @@ const SCRIPT = String.raw`
 				break;
 			}
 			case 'usage': {
-				const n = Number(m.tokens) || 0;
-				$('usage').textContent = n ? '~' + (n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n)) + ' tokens' : '';
+				const n = Number(m.tokens) || 0, pct = Math.max(0, Math.min(100, Number(m.pct) || 0));
+				const u = $('usage'); u.textContent = '';
+				if (n) { const t = document.createElement('span'); t.className = 'u-text'; t.textContent = '~' + (n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n)) + ' tok'; u.appendChild(t); }
+				if (n && pct) {
+					const gauge = document.createElement('span'); gauge.className = 'sh-gauge' + (pct >= 80 ? ' is-high' : ''); gauge.setAttribute('aria-hidden', 'true');
+					const bar = document.createElement('i'); bar.style.width = pct + '%'; gauge.appendChild(bar);
+					u.appendChild(gauge); u.appendChild(document.createTextNode(pct + ' %')); u.title = 'Contexte utilisé : ' + pct + ' % du budget';
+				}
 				break;
 			}
 			case 'mentionResults':
@@ -1764,20 +1837,34 @@ function scriptJson(value: unknown): string {
 	return JSON.stringify(value).replace(/[<\u2028\u2029]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
 
-export function buildChatHtml(cspSource: string, nonce: string, commands: readonly SlashCommand[] = []): string {
+/** Where the cockpit stylesheets and modules are served from (webview URI of the extension's `media` folder). */
+export interface CockpitAssets {
+	readonly mediaUri: string;
+	readonly theme: 'nebula' | 'vscode';
+}
+
+const attr = (value: string): string => value.replace(/[&"<>]/g, c => `&#${c.charCodeAt(0)};`);
+
+export function buildChatHtml(cspSource: string, nonce: string, commands: readonly SlashCommand[] = [], cockpit?: CockpitAssets): string {
+	const base = cockpit ? attr(cockpit.mediaUri.replace(/\/$/, '')) : '';
+	const theme = cockpit?.theme === 'vscode' ? 'vscode' : 'nebula';
 	return `<!DOCTYPE html>
-<html lang="fr">
+<html lang="fr"${cockpit ? ` class="sh-cockpit" data-shilo-theme="${theme}"` : ''}>
 <head>
 <meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="${buildCsp(cspSource, nonce)}">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Shilo</title>
-<style nonce="${nonce}">${TOKENS_CSS}${STYLE}</style>
+<style nonce="${nonce}">${TOKENS_CSS}${STYLE}</style>${cockpit ? `
+<link rel="stylesheet" href="${base}/tokens.css">
+<link rel="stylesheet" href="${base}/motion.css">
+<link rel="stylesheet" href="${base}/cockpit.css">` : ''}
 </head>
 <body>
 ${BODY}
 <script nonce="${nonce}">window.SHILO_COMMANDS = ${scriptJson(commands)}; window.SHILO_ICONS = ${scriptJson(ICONS)}; window.SHILO_TOOLS = ${scriptJson(TOOL_META)};</script>
-<script nonce="${nonce}">${SCRIPT}</script>
+<script nonce="${nonce}">${SCRIPT}</script>${cockpit ? `
+<script type="module" nonce="${nonce}" src="${base}/cockpit/webview/main.js"></script>` : ''}
 </body>
 </html>`;
 }
