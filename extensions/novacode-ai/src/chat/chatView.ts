@@ -39,6 +39,7 @@ import { buildContext, FileContext, isSensitivePath, isShiloOutputPath } from '.
 import { MEMORY_FILE, MEMORY_HEADER, consistentLength, leanContextWindow, shrinkOlderToolMessages, searchSessions, splitForCompaction, totalChars, transcriptText } from './memory';
 import { readCheckpoints, readSessions, sessionTitle, setPinned, StoredCheckpoint, StoredSession, summarizeSessions, transcriptFromHistory, trimForStorage, upsertSession } from './sessions';
 import { findBinary, run, ToolManager, toolPurpose } from '../tools/toolManager';
+import { PHP_CANDIDATES, isEnvironmentFailure, requiredPhpVersion, versionAtLeast } from '../agent/phpRuntime';
 import { pathExists, statOrUndefined } from '../fsAsync';
 
 const SESSIONS_KEY = 'shilo.sessions';
@@ -155,6 +156,17 @@ Les chemins sont relatifs à la racine du projet. Appelle en même temps les out
 /** Views of the panel, opened from the view title actions. */
 export type PanelView = 'chat' | 'history' | 'config';
 
+/** The PHP binary that runs the project: `name` is what the agent types in a command. */
+interface PhpRuntime {
+	readonly path: string;
+	readonly name: string;
+	readonly version: string;
+	/** Minimum version required by the project, when known. */
+	readonly required: string | undefined;
+	/** Whether `version` satisfies `required`. */
+	readonly satisfies: boolean;
+}
+
 export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 	static readonly viewType = 'shilo.chatView';
 
@@ -164,6 +176,10 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 	/** Skill suggestion in flight (cancelled by the next keystroke pause) and the last answers by prompt. */
 	private skillSuggestion: vscode.CancellationTokenSource | undefined;
 	private readonly skillSuggestionCache = new Map<string, string[]>();
+	/** PHP binary of each project root (the system `php` may be too old for the project). */
+	private readonly phpRuntimes = new Map<string, Promise<PhpRuntime | undefined>>();
+	/** Environment problems already reported this turn (shown once, never sent back to the agent as code errors). */
+	private readonly environmentNotices = new Set<string>();
 	/** Questions of `ask_user` waiting for the form in the panel: resent if the panel reloads. */
 	private readonly asks = new Map<string, { readonly questions: readonly AskQuestion[]; readonly resolve: (answers: unknown) => void }>();
 	private cancellation: vscode.CancellationTokenSource | undefined;
@@ -612,6 +628,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 		const memory = (await this.agentTools.readMemory()).trim();
 		const recent = this.sessions().filter(session => session.id !== this.sessionId).slice(0, 8)
 			.map(session => `- ${session.title} (${new Date(session.updatedAt).toISOString().slice(0, 10)})`).join('\n');
+		const php = await this.phpPromptLine();
 		const plan = this.plan?.some(step => step.status !== 'completed')
 			? this.plan.map(step => `${step.status === 'completed' ? '[x]' : step.status === 'in_progress' ? '[en cours]' : '[ ]'} ${step.step}`).join('\n')
 			: '';
@@ -620,6 +637,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 			MODE_PROMPTS[this.mode],
 			instructions ? `Instructions du projet (à respecter) :\n${instructions}` : '',
 			memory ? `Mémoire du projet (${'.shilo/memory.md'}) :\n${memory}` : '',
+			php,
 			plan ? `Plan en cours de cette conversation (reprends-le à la première étape non terminée si l'utilisateur dit « continuer », et tiens-le à jour avec update_plan) :\n${plan}` : '',
 			recent ? `Conversations précédentes sur ce projet (détails avec search_conversations) :\n${recent}` : '',
 			repoMap ? `Carte du projet (fichiers et définitions principales ; lis le fichier avec read_file avant de le modifier) :\n${repoMap}` : '',
@@ -1734,7 +1752,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 					problems.push(`${file}:${diagnostic.range.start.line + 1} ${diagnostic.message.split('\n')[0].slice(0, 200)}`);
 				}
 			}
-			const php = target.endsWith('.php') ? await findBinary('php') : undefined;
+			const php = target.endsWith('.php') ? (await this.projectPhp(root))?.path : undefined;
 			if (php) {
 				const lint = await run(php, ['-l', target], { cwd: root, timeoutMs: 15_000 });
 				if (!lint.ok) {
@@ -1757,17 +1775,81 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 		if (token.isCancellationRequested || !files.some(file => /^(routes\/|app\/Http\/|app\/Providers\/|bootstrap\/)/.test(file)) || !await pathExists(path.join(root, 'artisan'))) {
 			return [];
 		}
-		const php = await findBinary('php');
+		const php = await this.projectPhp(root);
 		if (!php) {
 			return [];
 		}
-		const result = await run(php, ['artisan', 'route:list', '--json'], { cwd: root, timeoutMs: 60_000 });
+		const result = await run(php.path, ['artisan', 'route:list', '--json'], { cwd: root, timeoutMs: 60_000 });
 		if (result.ok) {
 			return [];
 		}
 		const output = `${result.stderr}\n${result.stdout}`.split(root + '/').join('');
+		if (isEnvironmentFailure(output)) {
+			// The machine, not the code: editing files cannot fix it, so it must not keep the agent busy.
+			this.environmentNotice(`Vérification des routes ignorée : problème d'environnement, pas de code (${(output.trim().split('\n').find(line => isEnvironmentFailure(line)) ?? output.trim()).slice(0, 200)}).`);
+			return [];
+		}
 		const lines = output.split('\n').map(line => line.trim()).filter(line => /does not exist|not found|error|exception/i.test(line)).slice(0, 3);
 		return [`php artisan route:list échoue (l'application renverra une erreur 500) : ${(lines.join(' | ') || output.trim().slice(0, 300)).slice(0, 400)}`];
+	}
+
+	/**
+	 * PHP binary for the project: the first of {@link PHP_CANDIDATES} whose version meets the
+	 * project's minimum (Composer platform check, else composer.json), else the default `php`.
+	 */
+	private projectPhp(root: string): Promise<PhpRuntime | undefined> {
+		let found = this.phpRuntimes.get(root);
+		if (!found) {
+			found = (async () => {
+				const read = (file: string) => fs.promises.readFile(path.join(root, file), 'utf8').catch(() => undefined);
+				const required = requiredPhpVersion(await read('vendor/composer/platform_check.php'), await read('composer.json'));
+				let fallback: PhpRuntime | undefined;
+				for (const name of PHP_CANDIDATES) {
+					const binary = await findBinary(name);
+					if (!binary) {
+						continue;
+					}
+					const result = await run(binary, ['-r', 'echo PHP_VERSION;'], { cwd: root, timeoutMs: 10_000 });
+					const version = result.stdout.trim();
+					if (!result.ok || !/^\d+\.\d+/.test(version)) {
+						continue;
+					}
+					const runtime: PhpRuntime = { path: binary, name, version, required, satisfies: !required || versionAtLeast(version, required) };
+					if (runtime.satisfies) {
+						return runtime;
+					}
+					fallback ??= runtime;
+				}
+				return fallback;
+			})();
+			this.phpRuntimes.set(root, found);
+			// A new PHP may be installed later: look again after a while.
+			setTimeout(() => this.phpRuntimes.delete(root), 10 * 60_000);
+		}
+		return found;
+	}
+
+	/** Line of the system prompt naming the PHP binary to use, when it is not the default `php`. */
+	private async phpPromptLine(): Promise<string> {
+		const root = this.root();
+		if (!root || !await pathExists(path.join(root, 'composer.json'))) {
+			return '';
+		}
+		const php = await this.projectPhp(root).catch(() => undefined);
+		if (!php) {
+			return '';
+		}
+		if (php.name !== 'php') {
+			return `PHP du projet : le \`php\` du système est trop ancien (le projet demande PHP ${php.required ?? 'plus récent'}). Lance toujours PHP, Artisan, Composer et les tests avec \`${php.name}\` (PHP ${php.version}) : \`${php.name} artisan test\`, \`${php.name} artisan route:list\` et \`${php.name} vendor/bin/pint\`.`;
+		}
+		return php.satisfies ? '' : `PHP du projet : aucune version de PHP installée ne satisfait l'exigence du projet (PHP ${php.required}, disponible ${php.version}). Les commandes Artisan échoueront : ne tente pas de corriger le code pour ça, signale-le une fois à l'utilisateur.`;
+	}
+
+	private environmentNotice(text: string): void {
+		if (!this.environmentNotices.has(text)) {
+			this.environmentNotices.add(text);
+			this.post({ type: 'notice', text });
+		}
 	}
 
 	/**
@@ -1927,6 +2009,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 	private async runTurn(config: AzureConfig, startLength: number, turnStart: number, turnContent: string | readonly ContentPart[] | undefined): Promise<void> {
 		const source = this.cancellation = new vscode.CancellationTokenSource();
 		this.activeConfig = config;
+		this.environmentNotices.clear();
 		await this.agentTools.reloadSkills();
 		this.sendSkills();
 		await this.reloadSubAgents();
@@ -1969,6 +2052,8 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 				this.mission.start({ prompt: questionText, repo: projectRoot ? path.basename(projectRoot) : '', branch: projectRoot ? await this.gitBranch(projectRoot) : '', attachments: [] });
 			}
 			let missionResult: 'success' | 'failed' = 'success';
+			/** The answer written before an automatic round (checks, tasks gate, plan sync): the final reply only adds to it. */
+			let report = '';
 			await this.postHarness(false);
 			for (let step = 0; step < maxSteps; step++) {
 				let calls: readonly ToolCall[] = [];
@@ -2010,6 +2095,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 						verifyRounds++;
 						this.trace({ stage: 'validation', name: 'verifyChanges', ok: false, detail: problems });
 					this.post({ type: 'notice', text: 'Vérification automatique : des erreurs ont été détectées, Shilo les corrige…' });
+						report = reply.trim() || report;
 						messages.push(assistant, { role: 'user', content: `[Vérification automatique] Des erreurs subsistent dans les fichiers que tu as modifiés. Corrige-les, puis termine.\n${problems}` });
 						continue;
 					}
@@ -2024,6 +2110,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 						gateRounds++;
 						this.trace({ stage: 'gate', name: 'tasks', ok: false, detail: signature });
 						this.post({ type: 'notice', text: `Harness : ${progress?.done}/${progress?.total} tâches terminées, Shilo continue…` });
+						report = reply.trim() || report;
 						messages.push(assistant, { role: 'user', content: gate });
 						continue;
 					}
@@ -2035,6 +2122,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 					if (!planSynced && planNeedsSync(this.plan, this.mode, planUpdated)) {
 						planSynced = true;
 						this.trace({ stage: 'gate', name: 'plan', ok: false, detail: this.plan?.map(step => step.status[0]).join('') });
+						report = reply.trim() || report;
 						messages.push(assistant, { role: 'user', content: PLAN_SYNC_PROMPT });
 						continue;
 					}
@@ -2134,10 +2222,11 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 				this.post({ type: 'changes', files: changed });
 			}
 			this.guidance = [];
-			this.mission?.finish(missionResult, missionResult === 'success' ? reply || 'Mission terminée.' : 'La mission s\'est arrêtée avant la fin : la tâche n\'est pas terminée.');
+			const finalText = report && report !== reply.trim() ? [report, reply.trim()].filter(Boolean).join('\n\n---\n\n') : reply;
+			this.mission?.finish(missionResult, missionResult === 'success' ? finalText || 'Mission terminée.' : 'La mission s\'est arrêtée avant la fin : la tâche n\'est pas terminée.');
 			this.post({ type: 'done', mode: this.mode, spec: this.mode === 'spec' ? specProgress(this.agentTools.changedFiles()) : undefined });
 			this.postUsage([...this.history]);
-			void this.suggestFollowUps(config, question, reply, source.token);
+			void this.suggestFollowUps(config, question, finalText || reply, source.token);
 		} catch (error) {
 			// Keep the work already done (tool calls with their results) so the conversation can resume;
 			// never leave a tool call without its result, the API would reject the history.
