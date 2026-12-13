@@ -48,6 +48,56 @@ export function phaseBar(ctx: Ctx): HTMLElement {
 	return bar;
 }
 
+// ---------- earlier exchanges ----------
+
+/** One exchange before the current mission (sent by the extension). */
+export interface EarlierTurn {
+	readonly prompt: string;
+	readonly answer: string;
+}
+
+/** First line of a prompt, for a folded exchange. */
+function headline(prompt: string): string {
+	const line = prompt.split('\n').map(part => part.replace(/^#+\s*/, '').trim()).find(Boolean) ?? '';
+	return line.length > 110 ? `${line.slice(0, 109)}…` : line;
+}
+
+/**
+ * The conversation before the current mission, folded: each exchange shows its prompt in full and
+ * its answer, rendered as Markdown the first time it is opened.
+ */
+export function renderEarlierTurns(turns: readonly EarlierTurn[], markdown: (element: HTMLElement, text: string) => void): HTMLElement {
+	const list = h('ol', { class: 'sh-turn-list' });
+	turns.forEach((turn, index) => {
+		const body = h('div', { class: 'sh-turn-body' },
+			h('div', { class: 'sh-user' }, h('p', { class: 'sh-user-text', text: turn.prompt })));
+		const answer = h('div', { class: 'sh-answer-body msg assistant' });
+		let rendered = false;
+		const item = h('details', {
+			class: 'sh-turn',
+			on: {
+				toggle: () => {
+					if (!rendered && item.open && turn.answer) {
+						rendered = true;
+						markdown(answer, turn.answer);
+					}
+				},
+			},
+		},
+			h('summary', { class: 'sh-turn-summary' }, h('span', { class: 'sh-turn-index sh-mono', text: String(index + 1) }), h('span', { class: 'sh-turn-title', text: headline(turn.prompt) })),
+			body);
+		if (turn.answer) {
+			body.append(h('div', { class: 'sh-answer' }, h('div', { class: 'sh-label', text: 'Réponse' }), answer));
+		}
+		list.append(h('li', undefined, item));
+	});
+	return h('details', { class: 'sh-turns' },
+		h('summary', { class: 'sh-turns-summary' },
+			h('span', { class: 'sh-label', text: plural(turns.length, 'échange précédent', 'échanges précédents') }),
+			h('span', { class: 'sh-turns-first', text: headline(turns[0].prompt) })),
+		list);
+}
+
 export function renderUserBubble(ctx: Ctx): HTMLElement | undefined {
 	const { state } = ctx;
 	if (!state.prompt) {

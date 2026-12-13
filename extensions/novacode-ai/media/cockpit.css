@@ -353,3 +353,20 @@ html.sh-cockpit .send-slot { margin-left: 4px; }
 .sh-answer .sh-label { margin-bottom: 6px; }
 .sh-answer .sh-answer-body { margin: 0; padding: 0; max-width: none; overflow-wrap: anywhere; line-height: 1.5; }
 .sh-answer .sh-answer-body::before { content: none; }
+
+/* ---------- earlier exchanges of the conversation ---------- */
+.sh-turns { border: 1px solid var(--sh-card-border); border-radius: var(--sh-radius-card-lg); background: var(--sh-surface); }
+.sh-turns-summary, .sh-turn-summary { cursor: pointer; list-style: none; display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.sh-turns-summary::-webkit-details-marker, .sh-turn-summary::-webkit-details-marker { display: none; }
+.sh-turns-summary { padding: 10px 12px; }
+.sh-turns-summary::before, .sh-turn-summary::before { content: '›'; color: var(--sh-text-3); transition: transform 120ms ease; }
+.sh-turns[open] > .sh-turns-summary::before, .sh-turn[open] > .sh-turn-summary::before { transform: rotate(90deg); }
+.sh-turns-first, .sh-turn-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--sh-text-2); }
+.sh-turns-summary:focus-visible, .sh-turn-summary:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; border-radius: 6px; }
+.sh-turn-list { list-style: none; margin: 0; padding: 0 12px 10px; display: flex; flex-direction: column; gap: 4px; }
+.sh-turn-summary { padding: 6px 0; }
+.sh-turn-index { color: var(--sh-text-3); font-size: 11px; }
+.sh-turn[open] > .sh-turn-summary .sh-turn-title { color: var(--sh-text-strong); }
+.sh-turn-body { display: flex; flex-direction: column; gap: 4px; padding: 4px 0 12px; border-bottom: 1px solid var(--sh-border); }
+.sh-turn-body .sh-user { max-height: 320px; overflow: auto; }
+@media (prefers-reduced-motion: reduce) { .sh-turns-summary::before, .sh-turn-summary::before { transition: none; } }

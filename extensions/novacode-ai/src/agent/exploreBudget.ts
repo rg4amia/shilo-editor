@@ -110,6 +110,7 @@ export class ExploreBudget {
 	private explored = 0;
 	private wrote = false;
 	private nudged = false;
+	private changed = false;
 	/** Signatures of reads answered since the last change on disk; true once the agent was told it repeats itself. */
 	private readonly reads = new Map<string, boolean>();
 
@@ -154,6 +155,11 @@ export class ExploreBudget {
 		return this.hardLimit > 0 && this.explored >= this.limit();
 	}
 
+	/** Whether a call that changes the project (write, non read-only command, worker sub-agent) succeeded. */
+	acted(): boolean {
+		return this.changed;
+	}
+
 	/** Earlier reads may have been cut from the context: re-reading them is allowed again. */
 	forgetReads(): void {
 		this.reads.clear();
@@ -165,6 +171,7 @@ export class ExploreBudget {
 		if (!ok || (!MUTATING_TOOLS.has(name) && !worker) || explores(name, args)) {
 			return;
 		}
+		this.changed = true;
 		this.reads.clear();
 		if (WRITE_TOOLS.has(name) || worker) {
 			this.wrote = true;

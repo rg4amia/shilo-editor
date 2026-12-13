@@ -7,7 +7,7 @@ import { isCockpitEvent } from "../src/protocol/events.js";
 import { initialState, reduce, reduceAll } from "../src/state/reducer.js";
 import { button, h, icon, replaceChildren } from "./dom.js";
 import { clock } from "./format.js";
-import { renderAnswer, renderMissionCard, renderRail, renderStatusLine, renderUserBubble } from "./flux.js";
+import { renderAnswer, renderEarlierTurns, renderMissionCard, renderRail, renderStatusLine, renderUserBubble } from "./flux.js";
 import { renderGraphView } from "./graph-view.js";
 import { renderReview } from "./review.js";
 const VIEWS = [{ id: 'flux', label: 'Flux' }, { id: 'graph', label: 'Graphe' }, { id: 'review', label: 'Revue' }];
@@ -38,6 +38,8 @@ export class Cockpit {
     fluxScroll;
     /** Last rendered answer: the views re-render every frame, the Markdown is parsed once. */
     answer;
+    /** The exchanges before the current mission. Built once per update: its open sections survive the frames. */
+    turns = { items: [], element: undefined };
     constructor(headerRoot, mainRoot, host) {
         this.mainRoot = mainRoot;
         this.host = host;
@@ -77,9 +79,16 @@ export class Cockpit {
         this.selection.nodeId = undefined;
         this.replaying.head = undefined;
         this.followUps = [];
+        this.turns = { items: [], element: undefined };
         this.view = 'flux';
         this.stick = true;
         this.syncTabs();
+        this.schedule();
+    }
+    /** Untrusted input (postMessage): the earlier exchanges of the conversation. */
+    setTurns(items) {
+        const valid = Array.isArray(items) ? items.filter((item) => typeof item?.prompt === 'string' && typeof item?.answer === 'string') : [];
+        this.turns = { items: valid, element: valid.length ? renderEarlierTurns(valid, (element, text) => this.renderInto(element, text)) : undefined };
         this.schedule();
     }
     setFollowUps(items) {
@@ -135,15 +144,18 @@ export class Cockpit {
     markdown(text) {
         if (this.answer?.text !== text) {
             const element = h('div', { class: 'sh-answer-body msg assistant' });
-            if (this.host.renderMarkdown) {
-                this.host.renderMarkdown(element, text);
-            }
-            else {
-                element.textContent = text;
-            }
+            this.renderInto(element, text);
             this.answer = { text, element };
         }
         return this.answer.element;
+    }
+    renderInto(element, text) {
+        if (this.host.renderMarkdown) {
+            this.host.renderMarkdown(element, text);
+        }
+        else {
+            element.textContent = text;
+        }
     }
     replayTimeline() {
         const total = this.state.elapsedMs;
@@ -235,7 +247,7 @@ export class Cockpit {
             this.fluxScroll = h('div', { class: 'sh-view sh-flux', on: { scroll: () => { const el = this.fluxScroll; this.stick = el.scrollHeight - el.scrollTop - el.clientHeight < 48; } } });
             replaceChildren(this.main, this.fluxScroll);
         }
-        replaceChildren(this.fluxScroll, renderMissionCard(ctx), renderUserBubble(ctx), renderRail(ctx), renderAnswer(ctx), renderStatusLine(ctx));
+        replaceChildren(this.fluxScroll, this.turns.element, renderMissionCard(ctx), renderUserBubble(ctx), renderRail(ctx), renderAnswer(ctx), renderStatusLine(ctx));
         if (this.stick && this.state.status === 'running') {
             this.fluxScroll.scrollTop = this.fluxScroll.scrollHeight;
         }

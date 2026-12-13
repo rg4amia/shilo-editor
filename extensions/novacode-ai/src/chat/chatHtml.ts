@@ -566,6 +566,8 @@ const SCRIPT = String.raw`
 	// ---------- mission cockpit (loaded as a module; events that arrive before it is ready are queued) ----------
 	let cockpit = null, cockpitActive = false;
 	const cockpitQueue = [];
+	/** Earlier exchanges received before the cockpit module was ready. */
+	let pendingTurns = null;
 	function setCockpitActive(active) {
 		cockpitActive = active;
 		$('log').hidden = active; $('cockpitMain').hidden = !active;
@@ -588,6 +590,7 @@ const SCRIPT = String.raw`
 		if (cockpit || !window.ShiloCockpit) { return; }
 		cockpit = window.ShiloCockpit.mount($('cockpitHeader'), $('cockpitMain'), cockpitHost);
 		for (const event of cockpitQueue.splice(0)) { cockpit.dispatch(event); }
+		if (pendingTurns) { cockpit.setTurns(pendingTurns); pendingTurns = null; }
 	}
 	mountCockpit();
 	window.addEventListener('shilo-cockpit-ready', mountCockpit);
@@ -1764,6 +1767,9 @@ const SCRIPT = String.raw`
 				card.appendChild(actions); log.appendChild(card); scrollDown();
 				break;
 			}
+			case 'turns':
+				if (cockpit) { cockpit.setTurns(m.items); } else { pendingTurns = m.items; }
+				break;
 			case 'followUps':
 				showFollowUps(m.items);
 				if (cockpit) { cockpit.setFollowUps((Array.isArray(m.items) ? m.items : []).filter((i) => i && typeof i.label === 'string' && typeof i.prompt === 'string')); }

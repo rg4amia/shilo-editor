@@ -15,6 +15,8 @@ import type { WorkspaceIndex } from '../index/workspaceIndex';
 import { AgentToolRunner, ProposedContentProvider, ToolOutcome } from '../agent/agentTools';
 import { LOOP_STOP, LOOP_THRESHOLD, LoopGuard, loopMessage } from '../agent/loopGuard';
 import { DEFAULT_EXPLORE_BUDGET, ExploreBudget } from '../agent/exploreBudget';
+import { NO_ACTION_PROMPT, endsWithOffer, goAheadMessage, isGoAhead } from '../agent/goAhead';
+import { earlierTurns } from './earlierTurns';
 import { Snapshots, snapshotGitDir } from '../agent/snapshots';
 import { AGENT_DIRS, EXPLORE_AGENT, SubAgent, subAgentNeedsApproval, subAgentSystemPrompt, subAgentTools, subAgentsSummary, toSubAgents } from '../agent/agentDefs';
 import { APPROVAL_REQUIRED, AskQuestion, formatAskAnswers, parseAskAnswers, parseAskQuestions, PLAN_REMINDER, PLAN_REMINDER_ROUNDS, PLAN_SYNC_PROMPT, ParsedCall, PermissionMode, PlanStep, isPermissionMode, planNeedsSync, settlePlan, parsePlanSteps, parseToolCall, requiresApproval, resolveInside, specProgress, toolsForMode } from '../agent/toolDefs';
@@ -109,6 +111,7 @@ Les chemins sont relatifs à la racine du projet. Appelle en même temps les out
   2. Existant trouvé, source par source, avec \`chemin\` et champs exacts ; ce qui n'existe pas est dit comme absent, jamais inventé.
   3. Plan numéroté : fichiers à créer ou modifier, dans l'ordre de réalisation.
   4. Questions avant de coder : seulement les décisions que tu ne peux pas prendre seul. Pose-les avec l'outil ask_user (formulaire à choix, ton choix recommandé en premier), jamais en simple texte, puis poursuis avec les réponses reçues.
+- Quand l'utilisateur valide ou dit d'y aller (« oui », « ok », « je valide », « vas-y », « implémente »), c'est son accord : exécute aussitôt le plan ou la proposition de ta réponse précédente. Ne présente pas de nouveau plan et ne redemande pas de validation. La consigne « arrête-toi après un plan » ne vaut que pour le message qui demande le plan.
 - Une fois le plan validé, réalise-le dans l'ordre : backend (migration, modèle, policy, service, contrôleur, routes), tests backend lancés, puis front, puis menu ou intégration. Lance les tests juste après le code qu'ils couvrent, pas tout à la fin.
 - Format et lint : ne les lance que sur les fichiers que tu as touchés. Si un formateur modifie des lignes sans rapport, restaure-les : ton diff ne contient que tes changements.
 - Réponse finale : ce qui est fait, la liste des fichiers créés et modifiés, les vérifications réellement lancées avec leur résultat, ce qui n'a pas été vérifié.`,
@@ -225,6 +228,8 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 	/** Set when a turn stopped on a connection problem: the agent can resume it as is. */
 	/** Whether the running turn is a `/projet` run: the harness gate keeps the agent working until tasks.md is done. */
 	private harnessRun = false;
+	/** The current turn validates a plan or an offer (« oui », « je valide »): it must act, not plan again. */
+	private executionExpected = false;
 	/** Trace writes run one after the other so the audit file keeps the order of events. */
 	private traceQueue: Promise<void> = Promise.resolve();
 	private resumable: { readonly question: ChatMessage; readonly content: string | readonly ContentPart[] } | undefined;
@@ -491,6 +496,9 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 				}
 				for (const [id, ask] of this.asks) {
 					this.post({ type: 'ask', id, questions: ask.questions });
+				}
+				if (this.missionEvents.length) {
+					this.postTurns();
 				}
 				this.sendContextInfo();
 				this.refreshTools();
@@ -1366,6 +1374,11 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 		this.mission?.usage(tokens, pct);
 	}
 
+	/** The exchanges before the current mission, shown above it in the cockpit. */
+	private postTurns(): void {
+		this.post({ type: 'turns', items: earlierTurns(this.history) });
+	}
+
 	private emitCockpit(event: CockpitEvent): void {
 		if (event.type === 'mission.started') {
 			this.missionEvents = [];
@@ -1959,7 +1972,10 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 				this.post({ type: 'notice', text: `Mentions ignorées : ${mentions.problems.join(' ; ')}` });
 			}
 		}
+		const previousReply = replay === undefined && !slash && isGoAhead(typed) ? lastAnswer(this.history) : undefined;
+		this.executionExpected = previousReply !== undefined && (endsWithOffer(previousReply) || !!this.plan?.some(step => step.status !== 'completed'));
 		this.history.push({ role: 'user', content: replay ?? buildUserContent(text, attachments, false) });
+		this.postTurns();
 		this.turnCheckpoint = this.startCheckpoint(await this.snapshots(), this.history[this.history.length - 1]);
 		this.agentTools.beginTurn();
 		let turnContent: string | readonly ContentPart[] | undefined;
@@ -1979,6 +1995,10 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 				if (injected) {
 					turnText = injected + turnText;
 				}
+			}
+			// A bare « oui » after a plan is ambiguous to the model: it is sent as an explicit order to carry it out.
+			if (this.executionExpected && previousReply !== undefined) {
+				turnText = turnText === text ? goAheadMessage(typed, previousReply) : `${goAheadMessage(typed, previousReply)}\n\n${turnText}`;
 			}
 			if (turnText !== text || attachments.length > 0) {
 				turnContent = buildUserContent(turnText, attachments, true);
@@ -2014,6 +2034,9 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 		this.sendSkills();
 		await this.reloadSubAgents();
 		const question = this.history[turnStart];
+		const expectAction = this.executionExpected && (this.mode === 'ask' || this.mode === 'acceptEdits' || this.mode === 'full');
+		this.executionExpected = false;
+		let actionNudged = false;
 		let reply = '';
 		let currentTurnStart = turnStart;
 		try {
@@ -2097,6 +2120,14 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 					this.post({ type: 'notice', text: 'Vérification automatique : des erreurs ont été détectées, Shilo les corrige…' });
 						report = reply.trim() || report;
 						messages.push(assistant, { role: 'user', content: `[Vérification automatique] Des erreurs subsistent dans les fichiers que tu as modifiés. Corrige-les, puis termine.\n${problems}` });
+						continue;
+					}
+					// Validated plan: a turn that ends without changing anything is sent back to work once.
+					if (expectAction && !actionNudged && !explore.acted()) {
+						actionNudged = true;
+						this.trace({ stage: 'gate', name: 'action', ok: false, detail: 'validation sans écriture' });
+						this.post({ type: 'notice', text: 'Plan validé mais rien n\'a encore été écrit : Shilo passe à l\'exécution…' });
+						messages.push(assistant, { role: 'user', content: NO_ACTION_PROMPT });
 						continue;
 					}
 					// Harness gate: a project run cannot stop while tasks remain unchecked in tasks.md.
@@ -2276,6 +2307,20 @@ function sleep(ms: number, token: CancellationLike): Promise<void> {
 			reject(new AzureOpenAIError('cancelled', 'Requête annulée.'));
 		});
 	});
+}
+
+/** The text of the last answer of the agent (not a tool call), if any. */
+function lastAnswer(history: readonly ChatMessage[]): string | undefined {
+	for (let i = history.length - 1; i >= 0; i--) {
+		const message = history[i];
+		if (message.role === 'user') {
+			return undefined;
+		}
+		if (message.role === 'assistant' && !message.tool_calls?.length && typeof message.content === 'string' && message.content.trim()) {
+			return message.content;
+		}
+	}
+	return undefined;
 }
 
 function newId(): string {
