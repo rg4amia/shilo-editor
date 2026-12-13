@@ -45,4 +45,5 @@ export const TOOL_META: Record<AgentToolName, ToolMeta> = {
 	remember: { icon: 'lightbulb', label: 'Mémoire', kind: 'other', target: 'fact' },
 	use_skill: { icon: 'book', label: 'Compétence', kind: 'other', target: 'name' },
 	update_plan: { icon: 'checklist', label: 'Plan', kind: 'other', target: 'none' },
+	ask_user: { icon: 'lightbulb', label: 'Question', kind: 'other', target: 'none' },
 };

@@ -17,10 +17,11 @@ import { LOOP_STOP, LOOP_THRESHOLD, LoopGuard, loopMessage } from '../agent/loop
 import { DEFAULT_EXPLORE_BUDGET, ExploreBudget } from '../agent/exploreBudget';
 import { Snapshots, snapshotGitDir } from '../agent/snapshots';
 import { AGENT_DIRS, EXPLORE_AGENT, SubAgent, subAgentNeedsApproval, subAgentSystemPrompt, subAgentTools, subAgentsSummary, toSubAgents } from '../agent/agentDefs';
-import { PLAN_REMINDER, PLAN_REMINDER_ROUNDS, PLAN_SYNC_PROMPT, ParsedCall, PermissionMode, PlanStep, isPermissionMode, planNeedsSync, settlePlan, parsePlanSteps, parseToolCall, requiresApproval, resolveInside, specProgress, toolsForMode } from '../agent/toolDefs';
+import { APPROVAL_REQUIRED, AskQuestion, formatAskAnswers, parseAskAnswers, parseAskQuestions, PLAN_REMINDER, PLAN_REMINDER_ROUNDS, PLAN_SYNC_PROMPT, ParsedCall, PermissionMode, PlanStep, isPermissionMode, planNeedsSync, settlePlan, parsePlanSteps, parseToolCall, requiresApproval, resolveInside, specProgress, toolsForMode } from '../agent/toolDefs';
 import { AZURE_ENV_VARS, AzureConfig, deploymentChoices, describeAzureConfig, isValidDeployment, readAzureConfig } from '../azureConfig';
 import { isLocalUrl } from '../agent/screenshot';
 import { matchSkills, skillPreamble } from '../skills/skillRouter';
+import { MAX_SUGGESTED_SKILLS, SKILL_SUGGEST_PROMPT, mergeSkillSuggestions, parseSkillSuggestions, skillSuggestInput } from '../skills/skillSuggest';
 import { MAX_STALLED_ROUNDS, gateMessage, harnessPhase, latestTasksProgress } from '../harness/projectGate';
 import { TraceEvent, appendTrace } from '../harness/trace';
 import { FOLLOW_UPS_PROMPT, followUpsInput, parseFollowUps } from './followUps';
@@ -53,7 +54,7 @@ const MODE_PROMPTS: Record<PermissionMode, string> = {
 };
 const INSTRUCTIONS_TEMPLATE = '# Instructions du projet pour Shilo\n\nCe fichier est lu par Shilo à chaque message (comme AGENTS.md pour Codex ou CLAUDE.md pour Claude Code).\n\n## Commandes\n\n- Build :\n- Tests :\n\n## Conventions\n\n- \n';
 
-const MAX_INPUT_CHARS = 20_000;
+const MAX_INPUT_CHARS = 200_000;
 /** 0 means no limit: the agent works until the task is done or the user stops it. */
 const DEFAULT_MAX_AGENT_STEPS = 0;
 const DEFAULT_CONTEXT_BUDGET_TOKENS = 100_000;
@@ -106,7 +107,7 @@ Les chemins sont relatifs à la racine du projet. Appelle en même temps les out
   1. Écarts avec la demande : ce qui ne colle pas au projet réel (pile technique, chemins, fichiers ou captures annoncés mais absents, consignes coupées ou laissées entre crochets).
   2. Existant trouvé, source par source, avec \`chemin\` et champs exacts ; ce qui n'existe pas est dit comme absent, jamais inventé.
   3. Plan numéroté : fichiers à créer ou modifier, dans l'ordre de réalisation.
-  4. Questions avant de coder : seulement les décisions que tu ne peux pas prendre seul, une ligne chacune, avec ton choix par défaut.
+  4. Questions avant de coder : seulement les décisions que tu ne peux pas prendre seul. Pose-les avec l'outil ask_user (formulaire à choix, ton choix recommandé en premier), jamais en simple texte, puis poursuis avec les réponses reçues.
 - Une fois le plan validé, réalise-le dans l'ordre : backend (migration, modèle, policy, service, contrôleur, routes), tests backend lancés, puis front, puis menu ou intégration. Lance les tests juste après le code qu'ils couvrent, pas tout à la fin.
 - Format et lint : ne les lance que sur les fichiers que tu as touchés. Si un formateur modifie des lignes sans rapport, restaure-les : ton diff ne contient que tes changements.
 - Réponse finale : ce qui est fait, la liste des fichiers créés et modifiés, les vérifications réellement lancées avec leur résultat, ce qui n'a pas été vérifié.`,
@@ -121,7 +122,7 @@ Les chemins sont relatifs à la racine du projet. Appelle en même temps les out
   3. Conclus par LA condition qui bloque : \`fichier:ligne\`, valeur constatée, options de correction (données ou code) et celle que tu recommandes.
   Si une donnée n'a pas pu être vérifiée, dis-le, au lieu de lister des causes « possibles ».
 - Document Word, PDF ou Excel : crée-le avec create_document. Ne dis jamais que tu ne peux pas produire ces formats et ne te rabats pas sur un .txt.
-- Décision métier incertaine : ne modifie pas le code partagé. Demande confirmation en une question précise.`,
+- Décision métier incertaine : ne modifie pas le code partagé. Demande confirmation avec ask_user (question précise, options claires).`,
 
 	`## Prudence
 - Pour lire les données, préfère db_query. N'écris jamais en base et ne lance ni migration, ni seed, ni commande destructive (migrate:fresh, DROP, DELETE, rm -rf, git reset --hard, git push…) sans demande explicite de l'utilisateur. Dans tinker, uniquement des lectures.
@@ -160,6 +161,11 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 	private history: ChatMessage[] = [];
 	private readonly agentTools: AgentToolRunner;
 	private readonly pending = new Map<string, Attachment>();
+	/** Skill suggestion in flight (cancelled by the next keystroke pause) and the last answers by prompt. */
+	private skillSuggestion: vscode.CancellationTokenSource | undefined;
+	private readonly skillSuggestionCache = new Map<string, string[]>();
+	/** Questions of `ask_user` waiting for the form in the panel: resent if the panel reloads. */
+	private readonly asks = new Map<string, { readonly questions: readonly AskQuestion[]; readonly resolve: (answers: unknown) => void }>();
 	private cancellation: vscode.CancellationTokenSource | undefined;
 	private view: vscode.WebviewView | undefined;
 	/** Extension folder: source of the cockpit assets (`media`) and of the demo mission (`fixtures`). */
@@ -341,7 +347,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 		if (typeof message !== 'object' || message === null) {
 			return;
 		}
-		const m = message as { type?: unknown; text?: unknown; useContext?: unknown; skills?: unknown; noSkills?: unknown; name?: unknown; dataUrl?: unknown; uris?: unknown; value?: unknown; path?: unknown; line?: unknown; id?: unknown };
+		const m = message as { type?: unknown; text?: unknown; useContext?: unknown; skills?: unknown; noSkills?: unknown; name?: unknown; dataUrl?: unknown; uris?: unknown; value?: unknown; path?: unknown; line?: unknown; id?: unknown; answers?: unknown };
 		switch (m.type) {
 			case 'pasteImage':
 				return this.addPastedImage(m.name, m.dataUrl);
@@ -449,6 +455,11 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 					this.postAttachments();
 				}
 				return;
+			case 'askAnswer':
+				if (typeof m.id === 'string' && Array.isArray(m.answers)) {
+					this.asks.get(m.id)?.resolve(m.answers);
+				}
+				return;
 			case 'newChat':
 				this.resetConversation();
 				return this.postSessions();
@@ -462,10 +473,15 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 				for (const event of this.missionEvents) {
 					this.post({ type: 'cockpit', event });
 				}
+				for (const [id, ask] of this.asks) {
+					this.post({ type: 'ask', id, questions: ask.questions });
+				}
 				this.sendContextInfo();
 				this.refreshTools();
 				this.sendSettings();
 				this.sendSkills();
+				// Skills are discovered asynchronously: send the list again once it is complete.
+				void this.agentTools.reloadSkills().then(() => this.sendSkills(), () => undefined);
 				void this.reloadCustomCommands();
 				this.sendWorkspace();
 				this.postSessions();
@@ -504,8 +520,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 				return this.replayDemo();
 			case 'suggestSkills':
 				if (typeof m.text === 'string') {
-					const names = matchSkills(m.text.slice(0, 2000), this.agentTools.availableSkills()).map(match => match.skill.name);
-					this.post({ type: 'skillSuggestions', names, forText: m.text.trim() });
+					return this.suggestSkills(m.text.trim().slice(0, 2000));
 				}
 				return;
 			case 'send':
@@ -1519,6 +1534,86 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 		}
 	}
 
+	/**
+	 * Skills for the prompt being typed: the local match at once, then the model's choice among the
+	 * whole catalogue (names and descriptions only). Best effort: any failure keeps the local match.
+	 */
+	private async suggestSkills(text: string): Promise<void> {
+		this.skillSuggestion?.cancel();
+		this.skillSuggestion?.dispose();
+		this.skillSuggestion = undefined;
+		if (!this.agentTools.availableSkills().length) {
+			await this.agentTools.reloadSkills();
+			this.sendSkills();
+		}
+		const skills = this.agentTools.availableSkills();
+		const local = matchSkills(text, skills, MAX_SUGGESTED_SKILLS);
+		const cached = this.skillSuggestionCache.get(text);
+		if (cached) {
+			this.post({ type: 'skillSuggestions', names: cached, forText: text, final: true });
+			return;
+		}
+		const config = this.azureConfig();
+		const useModel = skills.length > 0 && config.ok && vscode.workspace.getConfiguration('shilo').get<boolean>('autoSkills', true);
+		this.post({ type: 'skillSuggestions', names: local.map(match => match.skill.name), forText: text, final: !useModel });
+		if (!useModel || !config.ok) {
+			return;
+		}
+		const source = this.skillSuggestion = new vscode.CancellationTokenSource();
+		try {
+			let reply = '';
+			for await (const part of streamChat(config.config, [{ role: 'system', content: SKILL_SUGGEST_PROMPT }, { role: 'user', content: skillSuggestInput(text, skills) }], { token: source.token, idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS })) {
+				reply += part;
+			}
+			const explicit = local.filter(match => match.reason === 'explicit').map(match => match.skill.name);
+			const names = mergeSkillSuggestions(parseSkillSuggestions(reply, skills.map(skill => skill.name)), explicit);
+			if (this.skillSuggestionCache.size >= 50) {
+				this.skillSuggestionCache.delete(this.skillSuggestionCache.keys().next().value!);
+			}
+			this.skillSuggestionCache.set(text, names);
+			this.post({ type: 'skillSuggestions', names, forText: text, final: true });
+		} catch {
+			if (!source.token.isCancellationRequested) {
+				this.post({ type: 'skillSuggestions', names: local.map(match => match.skill.name), forText: text, final: true });
+			}
+		} finally {
+			if (this.skillSuggestion === source) {
+				this.skillSuggestion = undefined;
+			}
+			source.dispose();
+		}
+	}
+
+	/** `ask_user`: shows the questions as a form in the panel and waits for the answers (or the end of the turn). */
+	private async askUser(id: string, args: Record<string, unknown>, token: vscode.CancellationToken): Promise<ToolOutcome> {
+		const questions = parseAskQuestions(args.questions);
+		if (!questions) {
+			return { ok: false, label: 'Questions invalides', result: 'Arguments invalides : questions doit être une liste de 1 à 6 objets {question, options:[{label, description?}], multiple?}.' };
+		}
+		if (token.isCancellationRequested) {
+			return { ok: false, label: 'Question annulée', result: 'Tour interrompu avant la réponse de l\'utilisateur.' };
+		}
+		this.mission?.status('En attente de votre réponse');
+		const raw = await new Promise<unknown>(resolve => {
+			let subscription: vscode.Disposable | undefined;
+			const finish = (answers: unknown) => {
+				subscription?.dispose();
+				this.asks.delete(id);
+				this.post({ type: 'askClosed', id });
+				resolve(answers);
+			};
+			this.asks.set(id, { questions, resolve: finish });
+			subscription = token.onCancellationRequested(() => finish(undefined));
+			this.post({ type: 'ask', id, questions });
+		});
+		const answers = raw === undefined ? undefined : parseAskAnswers(questions, raw);
+		if (!answers) {
+			return { ok: false, label: 'Question annulée', result: 'L\'utilisateur n\'a pas répondu (tour interrompu).' };
+		}
+		const answered = answers.filter(answer => answer.choices.length || answer.other).length;
+		return { ok: true, label: `${answered}/${questions.length} réponse(s)`, result: formatAskAnswers(questions, answers) };
+	}
+
 	/** Whether the sub-agent named `name` may ask for approvals (it then runs after the parallel calls, one at a time). */
 	private subAgentAsks(name: unknown): boolean {
 		const agent = this.subAgents.find(a => a.name === (typeof name === 'string' && name.trim() ? name.trim() : EXPLORE_AGENT.name));
@@ -1968,13 +2063,17 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 					if (parsed.ok) {
 						this.mission?.toolStarted(toolIds[i], parsed.name, parsed.args);
 					}
-					this.post({ type: 'tool', id: toolIds[i], text: parsed.ok ? `${call.name} ${this.describeArgs(parsed.args)}` : call.name, input: parsed.ok ? JSON.stringify(parsed.args, null, 1).slice(0, 1500) : call.arguments.slice(0, 500) });
+					this.post({ type: 'tool', id: toolIds[i], text: parsed.ok ? parsed.name === 'ask_user' ? 'Question(s) à valider' : `${call.name} ${this.describeArgs(parsed.args)}` : call.name, input: parsed.ok ? JSON.stringify(parsed.args, null, 1).slice(0, 1500) : call.arguments.slice(0, 500) });
 				});
 				// The snapshot of this message must show the project before the first change.
-				if (this.checkpointPending) {
-					this.post({ type: 'notice', text: 'Instantané du projet en cours (le premier peut prendre quelques secondes sur un gros projet)…' });
+				// Reads and searches change nothing, so they do not wait for it: exploration starts at once.
+				const mayChange = parsedCalls.some(({ parsed }) => !parsed.ok || APPROVAL_REQUIRED.has(parsed.name) || parsed.name === 'task');
+				if (mayChange) {
+					if (this.checkpointPending) {
+						this.post({ type: 'notice', text: 'Instantané du projet en cours (le premier peut prendre quelques secondes sur un gros projet)…' });
+					}
+					await this.turnCheckpoint;
 				}
-				await this.turnCheckpoint;
 				// Doom loop: the same call made again and again is refused instead of run, and the turn stops if it goes on.
 				const repeats = parsedCalls.map(({ parsed }) => parsed.ok && parsed.name !== 'update_plan' ? loopGuard.record(parsed.name, parsed.args) : 0);
 				const looping = (i: number) => repeats[i] >= LOOP_THRESHOLD;
@@ -1984,6 +2083,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 					? Promise.resolve({ ok: false, label: `Boucle détectée : appel répété ${repeats[i]} fois`, result: loopMessage(repeats[i]) })
 					: decisions[i]?.kind === 'refuse'
 						? Promise.resolve({ ok: false, label: 'Exploration bornée', result: (decisions[i] as { readonly message: string }).message })
+						: parsed.ok && parsed.name === 'ask_user' ? this.askUser(toolIds[i], parsed.args, source.token)
 						: parsed.ok && (requiresApproval(this.mode, parsed.name) || (parsed.name === 'task' && this.subAgentAsks(parsed.args.agent))) ? undefined : this.agentTools.execute(parsed, source.token));
 				const images: string[] = [];
 				for (let i = 0; i < parsedCalls.length; i++) {

@@ -33,6 +33,8 @@ export interface Ctx {
 	/** Start the timeline replay at 4x. */
 	replay(): void;
 	readonly replaying: { head: number | undefined };
+	/** The agent's Markdown answer rendered like in the conversation (same renderer as the panel). */
+	markdown(text: string): HTMLElement;
 }
 
 /** Marks an element as new once: returns the class that plays the appearance animation. */

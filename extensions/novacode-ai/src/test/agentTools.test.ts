@@ -43,11 +43,11 @@ test('permission modes decide which tools run and which ask first', () => {
 		read: requiresApproval(mode, 'read_file') ? 'ask' : 'auto',
 	}]));
 	assert.deepStrictEqual(summary, {
-		plan: { offered: 13, edit: 'blocked', command: 'blocked', read: 'auto' },
-		spec: { offered: 15, edit: 'auto', command: 'blocked', read: 'auto' },
-		ask: { offered: 18, edit: 'ask', command: 'ask', read: 'auto' },
-		acceptEdits: { offered: 18, edit: 'auto', command: 'ask', read: 'auto' },
-		full: { offered: 18, edit: 'auto', command: 'auto', read: 'auto' },
+		plan: { offered: 14, edit: 'blocked', command: 'blocked', read: 'auto' },
+		spec: { offered: 16, edit: 'auto', command: 'blocked', read: 'auto' },
+		ask: { offered: 19, edit: 'ask', command: 'ask', read: 'auto' },
+		acceptEdits: { offered: 19, edit: 'auto', command: 'ask', read: 'auto' },
+		full: { offered: 19, edit: 'auto', command: 'auto', read: 'auto' },
 	});
 });
 

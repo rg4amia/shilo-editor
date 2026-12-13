@@ -272,6 +272,18 @@ export function renderDiffCard(ctx: Ctx, diff: FileDiff): HTMLElement {
 		streaming && h('div', { class: 'sh-shimmer-bar', attrs: { 'aria-hidden': 'true' } }));
 }
 
+/** The agent's final answer in full (report, plan, questions): what the conversation view would show. */
+export function renderAnswer(ctx: Ctx): HTMLElement | undefined {
+	const { state } = ctx;
+	const text = state.status !== 'running' ? state.finish?.summary : undefined;
+	if (!text) {
+		return undefined;
+	}
+	return h('section', { class: `sh-card sh-answer${rise(ctx, 'answer')}`, attrs: { 'aria-label': 'Réponse de Shilo' } },
+		h('div', { class: 'sh-label', text: 'RÉPONSE' }),
+		ctx.markdown(text));
+}
+
 export function renderStatusLine(ctx: Ctx): HTMLElement {
 	const { state } = ctx;
 	const text = state.statusText || (state.status === 'running' ? 'Shilo travaille' : '');

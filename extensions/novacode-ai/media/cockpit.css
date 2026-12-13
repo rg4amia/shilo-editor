@@ -347,3 +347,9 @@ html.sh-cockpit .send-slot { margin-left: 4px; }
 
 .sh-act.is-missing { opacity: 0.8; }
 .sh-act.is-missing .sh-act-mark, .sh-act.is-missing .sh-act-result { color: var(--sh-text-3); }
+
+/* Final answer of the agent, in full, under the rail (report, plan, questions). */
+.sh-answer { margin-top: 12px; }
+.sh-answer .sh-label { margin-bottom: 6px; }
+.sh-answer .sh-answer-body { margin: 0; padding: 0; max-width: none; overflow-wrap: anywhere; line-height: 1.5; }
+.sh-answer .sh-answer-body::before { content: none; }

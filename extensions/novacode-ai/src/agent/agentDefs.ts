@@ -32,7 +32,7 @@ export interface SubAgent {
 }
 
 /** Tools a sub-agent never gets: no nested delegation, no plan or memory of the main conversation, no pictures it could not pass on. */
-const SUBAGENT_HIDDEN: ReadonlySet<string> = new Set(['task', 'update_plan', 'remember', 'screenshot']);
+const SUBAGENT_HIDDEN: ReadonlySet<string> = new Set(['task', 'update_plan', 'remember', 'screenshot', 'ask_user']);
 
 /** Claude Code tool names, so that `.claude/agents/*.md` files work as they are. */
 const CLAUDE_TOOLS: Readonly<Record<string, readonly AgentToolName[]>> = {

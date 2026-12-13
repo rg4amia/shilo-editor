@@ -45,7 +45,7 @@ function endCard(ctx: Ctx): HTMLElement {
 				h('div', { class: 'sh-label sh-endcard-label', text: `${label} · ${done} / ${PHASES.length}` }),
 				h('h2', { class: 'sh-endcard-title', text: state.title }))),
 		phaseBar(ctx),
-		finish?.summary && h('p', { class: 'sh-endcard-summary', text: finish.summary }),
+		finish?.summary && h('p', { class: 'sh-endcard-summary', text: finish.summary.length > 280 ? `${finish.summary.slice(0, 279).trimEnd()}… (réponse complète dans Flux)` : finish.summary }),
 		finish && h('p', { class: 'sh-meta', text: `${plural(finish.stats.files, 'fichier', 'fichiers')} · +${finish.stats.added} −${finish.stats.removed} · ${duration(finish.stats.durationMs)}` }));
 }
 

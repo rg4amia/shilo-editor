@@ -18,6 +18,8 @@ const KIND_OF_TOOL: Readonly<Record<string, ToolKind | undefined>> = {
 const MAX_HUNK_LINES = 400;
 const MAX_TARGET = 200;
 const MAX_INSIGHT = 280;
+/** The final answer is shown in full in the cockpit (questions, plan, report): only a runaway reply is cut. */
+const MAX_SUMMARY = 20_000;
 
 export function toolKind(name: string): ToolKind | undefined {
 	return KIND_OF_TOOL[name];
@@ -232,7 +234,7 @@ export class MissionEmitter {
 		if (this.phase !== undefined && !this.doneOnce.has(this.phase) && result === 'success') {
 			this.emit('phase.changed', { phase: this.phase, status: 'done' });
 		}
-		this.emit('mission.finished', { result, summary: summary.trim().slice(0, 1200), stats: { files: this.files.size, added: this.added, removed: this.removed, durationMs: Math.max(0, this.now() - this.startedAt) } });
+		this.emit('mission.finished', { result, summary: summary.trim().slice(0, MAX_SUMMARY), stats: { files: this.files.size, added: this.added, removed: this.removed, durationMs: Math.max(0, this.now() - this.startedAt) } });
 	}
 
 	get isFinished(): boolean {

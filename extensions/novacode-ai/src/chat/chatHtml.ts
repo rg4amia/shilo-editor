@@ -157,8 +157,15 @@ const STYLE = String.raw`
 	.empty { margin: 0 0 10px; opacity: 0.7; font-size: 0.9em; white-space: pre-wrap; }
 	.card { margin: 0 0 var(--shilo-space-3) 18px; padding: var(--shilo-space-2) var(--shilo-space-3); border: 1px solid var(--shilo-border); border-radius: var(--shilo-radius-md); font-size: var(--shilo-font-size-sm); animation: rise var(--shilo-dur-base) var(--shilo-ease-out); }
 	.card .title { font-weight: 600; margin-bottom: 4px; }
-	.plan-head { display: flex; align-items: baseline; gap: var(--shilo-space-2); }
-	.plan-head .title { flex: 1; margin: 0; }
+	.plan-head { display: flex; align-items: center; gap: var(--shilo-space-2); width: 100%; padding: 2px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: var(--shilo-radius-sm); }
+	.plan-head:hover { background: var(--shilo-fill-hover); }
+	.plan-chev { flex: none; width: 14px; height: 14px; color: var(--shilo-fg-muted); transition: transform var(--shilo-dur-fast) var(--shilo-ease-out); transform: rotate(90deg); }
+	.plan.collapsed .plan-chev { transform: none; }
+	.plan-now { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--shilo-fg-muted); font-size: var(--shilo-font-size-sm); }
+	.plan.collapsed .plan-steps { display: none; }
+	.plan-head .title { margin: 0; }
+	.plan-head .plan-now:empty { display: none; }
+	.plan-head:has(.plan-now:empty) .title { flex: 1; }
 	.plan-count { color: var(--shilo-fg-muted); font-size: var(--shilo-font-size-xs); font-variant-numeric: tabular-nums; }
 	.plan-track { height: 2px; margin: 6px 0; border-radius: 1px; background: var(--shilo-fill-hover); overflow: hidden; }
 	.plan-bar { height: 100%; background: var(--shilo-ok); transform-origin: left center; transition: transform var(--shilo-dur-slow) var(--shilo-ease-out); }
@@ -275,6 +282,21 @@ const STYLE = String.raw`
 	#netBanner[hidden] { display: none; }
 	#netBanner.ok { border-color: var(--nova-accent); color: var(--nova-accent); }
 	#netBanner .spacer { flex: 1; }
+	#askDock { margin: 0 10px 8px; max-height: 55vh; overflow-y: auto; border: 1px solid color-mix(in srgb, var(--shilo-accent) 45%, var(--shilo-border)); border-radius: var(--shilo-radius-lg); background: var(--vscode-editorWidget-background, var(--vscode-input-background)); padding: var(--shilo-space-3); animation: rise var(--shilo-dur-base) var(--shilo-ease-out); }
+	#askDock .qform-head { display: flex; align-items: center; gap: 6px; font-weight: 600; margin-bottom: var(--shilo-space-2); }
+	#askDock .qform-head .count { margin-left: auto; font-weight: 400; color: var(--shilo-fg-muted); font-size: var(--shilo-font-size-sm); }
+	#askDock fieldset { border: none; margin: 0 0 var(--shilo-space-3); padding: 0; min-width: 0; }
+	#askDock legend { padding: 0; margin-bottom: 6px; font-weight: 600; line-height: 1.4; }
+	#askDock .qform-opt { display: flex; gap: 8px; align-items: flex-start; padding: 6px 8px; margin-bottom: 4px; border: 1px solid var(--shilo-border); border-radius: var(--shilo-radius-md); cursor: pointer; line-height: 1.4; }
+	#askDock .qform-opt:hover { background: var(--vscode-list-hoverBackground); }
+	#askDock .qform-opt:has(input:checked) { border-color: var(--shilo-accent); background: color-mix(in srgb, var(--shilo-accent) 10%, transparent); }
+	#askDock .qform-opt input { margin: 3px 0 0; flex: none; accent-color: var(--shilo-accent); }
+	#askDock .qform-opt .desc { display: block; color: var(--shilo-fg-muted); font-size: var(--shilo-font-size-sm); }
+	#askDock .qform-opt .rec { margin-left: 6px; font-size: 0.8em; color: var(--shilo-accent); }
+	#askDock .qform-other { width: 100%; box-sizing: border-box; margin-top: 2px; padding: 5px 8px; font: inherit; color: var(--vscode-input-foreground); background: var(--vscode-input-background); border: 1px solid var(--vscode-input-border, var(--shilo-border)); border-radius: var(--shilo-radius-md); resize: vertical; min-height: 30px; }
+	#askDock .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+	#askDock .actions .primary { flex: 1; padding: 6px 10px; font-weight: 600; }
+	.msg.qform-summary { font-size: var(--shilo-font-size-sm); }
 	#composer { position: relative; margin: 0 10px 10px; border: 1px solid var(--vscode-input-border, var(--shilo-border)); border-radius: var(--shilo-radius-lg); background: var(--vscode-input-background); }
 	#composer::after { content: ''; position: absolute; inset: -1px; border: 1px solid var(--shilo-focus); border-radius: inherit; box-shadow: 0 0 0 3px var(--shilo-focus-ring); opacity: 0; pointer-events: none; transition: opacity var(--shilo-dur-fast) var(--shilo-ease-out); }
 	#composer:focus-within::after { opacity: 1; }
@@ -295,6 +317,7 @@ const STYLE = String.raw`
 	#attachments, #skillChips { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 8px 0; } #attachments:empty, #skillChips:empty { display: none; }
 	.chip.skill { color: var(--vscode-foreground); border-color: var(--vscode-focusBorder); }
 	.chip.suggest { border-style: dashed; opacity: 0.85; }
+	.chip.pending { cursor: default; font-style: italic; animation: pulse 1.2s ease-in-out infinite; }
 	.chip.skill .ico, .chip.suggest .ico { width: 12px; height: 12px; flex: none; }
 	.hint { opacity: 0.6; padding: 0 12px 6px; font-size: 0.75em; }
 	#popup { position: absolute; left: 0; right: 0; bottom: 100%; margin-bottom: var(--shilo-space-1); padding: var(--shilo-space-1); max-height: 240px; overflow-y: auto; background: var(--vscode-editorSuggestWidget-background, var(--vscode-dropdown-background)); border: 1px solid var(--vscode-editorSuggestWidget-border, var(--shilo-border)); border-radius: var(--shilo-radius-md); box-shadow: var(--shilo-shadow-pop); z-index: var(--shilo-z-popup); transform-origin: bottom center; }
@@ -385,6 +408,7 @@ const BODY = String.raw`
 	<div id="srStatus" class="sr-only" role="status" aria-live="polite"></div>
 	<div id="netBanner" role="status" aria-live="polite" hidden><span id="netText"></span><span class="spacer"></span></div>
 	<div id="env"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="7" rx="1"/><path d="M1 12.5h14"/></svg><span>Travailler en local</span><span class="muted" id="envName"></span></div>
+	<div id="askDock" role="form" aria-label="Questions de Shilo" hidden></div>
 	<div id="composer">
 		<div id="popup" role="listbox" aria-label="Suggestions" hidden></div>
 		<textarea id="input" role="combobox" aria-autocomplete="list" aria-controls="popup" aria-expanded="false" aria-label="Message pour Shilo" placeholder="Que voulez-vous faire ?  (/ commandes, @ fichiers)"></textarea>
@@ -558,6 +582,7 @@ const SCRIPT = String.raw`
 		onHistory: () => showView('history'),
 		onNewMission: () => newChat(),
 		onActiveChange: (active) => { if (active !== cockpitActive) { setCockpitActive(active); } },
+		renderMarkdown: (el, text) => render(el, text),
 	};
 	function mountCockpit() {
 		if (cockpit || !window.ShiloCockpit) { return; }
@@ -575,7 +600,7 @@ const SCRIPT = String.raw`
 	let current = null, raw = '', planEl = null, lastActions = null, lastAssistant = null, hudEl = null, hudCount = 0;
 	let ctxAvailable = false, ctxOn = true, busy = false, mode = 'ask';
 	let attached = [];
-	let skillList = [], pickedSkills = [], noSkills = false, suggestedSkills = [], suggestTimer = 0, lastSuggestText = '';
+	let skillList = [], pickedSkills = [], noSkills = false, suggestedSkills = [], suggestPending = false, suggestTimer = 0, lastSuggestText = '';
 	const toolEls = new Map();
 	let resumeBtn = null, bannerTimer = null;
 	let activity = null, actSeq = 0, renderQueued = false, stick = true, introPlayed = false;
@@ -1047,7 +1072,7 @@ const SCRIPT = String.raw`
 		const skillsSent = pickedSkills.slice(), skillsOff = noSkills;
 		const extra = (files.length ? '\n📎 ' + files.join(', ') : '') + (skillsSent.length ? '\n🧩 ' + skillsSent.join(', ') : skillsOff ? '\n🧩 aucune compétence' : '');
 		addUser(text + extra, images);
-		pickedSkills = []; noSkills = false; suggestedSkills = []; lastSuggestText = ''; renderSkills();
+		pickedSkills = []; noSkills = false; suggestedSkills = []; suggestPending = false; lastSuggestText = ''; renderSkills();
 		attached = []; renderAttachments();
 		input.value = ''; resize();
 		dropActions();
@@ -1097,16 +1122,20 @@ const SCRIPT = String.raw`
 		if (noSkills) { chip('Aucune compétence ✕', 'Rétablir la détection automatique', 'skill', () => { noSkills = false; renderSkills(); }); }
 		for (const name of pickedSkills) { chip(name + ' ✕', 'Retirer la compétence ' + name, 'skill', () => { pickedSkills = pickedSkills.filter((n) => n !== name); renderSkills(); }); }
 		if (!noSkills) {
-			for (const name of suggestedSkills) {
-				if (pickedSkills.indexOf(name) >= 0) { continue; }
-				chip('+ ' + name, 'Suggérée d\'après votre message : cliquer pour l\'appliquer (sans choix, elle sera de toute façon détectée à l\'envoi)', 'suggest', () => { addSkill(name); });
+			const rest = suggestedSkills.filter((n) => pickedSkills.indexOf(n) < 0);
+			for (const name of rest) {
+				const info = skillList.find((s) => s.name === name);
+				chip('+ ' + name, (info ? info.description + '\n\n' : '') + 'Suggérée par Shilo d\'après votre message : cliquer pour l\'appliquer', 'suggest', () => { addSkill(name); });
 			}
+			if (rest.length > 1) { chip('+ Toutes (' + rest.length + ')', 'Appliquer toutes les compétences suggérées', 'suggest', () => { for (const n of rest) { addSkill(n); } }); }
+			if (suggestPending) { const w = document.createElement('span'); w.className = 'chip suggest pending'; w.textContent = 'Recherche des compétences…'; box.appendChild(w); }
 		}
 	}
 	function addSkill(name) {
-		if (!skillList.some((s) => s.name === name)) { return; }
+		// A suggestion comes from the extension, which only names known skills: the list may not have arrived yet.
+		if (!skillList.some((s) => s.name === name) && suggestedSkills.indexOf(name) < 0) { return; }
 		noSkills = false;
-		if (pickedSkills.indexOf(name) < 0) { pickedSkills.push(name); }
+		if (pickedSkills.indexOf(name) < 0 && pickedSkills.length < 5) { pickedSkills.push(name); }
 		renderSkills();
 	}
 	function skillItems(query) {
@@ -1118,8 +1147,9 @@ const SCRIPT = String.raw`
 	function scheduleSuggest() {
 		clearTimeout(suggestTimer);
 		const text = input.value.trim();
-		if (text.length < 12 || text === lastSuggestText || pickedSkills.length || noSkills || text.charAt(0) === '/') { return; }
-		suggestTimer = setTimeout(() => { lastSuggestText = text; vscode.postMessage({ type: 'suggestSkills', text }); }, 400);
+		if (text.length < 12 || text === lastSuggestText || noSkills || text.charAt(0) === '/') { return; }
+		// Longer pause than for a local match: each suggestion is a model request.
+		suggestTimer = setTimeout(() => { lastSuggestText = text; vscode.postMessage({ type: 'suggestSkills', text }); }, 900);
 	}
 	function renderAttachments() {
 		const box = $('attachments'); box.textContent = '';
@@ -1492,8 +1522,10 @@ const SCRIPT = String.raw`
 	 * One live plan per conversation: it is updated in place and, when a later message works on it,
 	 * moved down to that work, so that no stale copy (with a spinner) stays behind in the history.
 	 */
+	let planCollapsed = false, lastPlanSteps = [];
 	function renderPlan(steps) {
 		if (!Array.isArray(steps)) { return; }
+		lastPlanSteps = steps;
 		if (!steps.length) { if (planEl) { planEl.remove(); planEl = null; } return; }
 		const fresh = !planEl || !planEl.isConnected;
 		const before = new Map();
@@ -1504,10 +1536,15 @@ const SCRIPT = String.raw`
 		const done = steps.filter((s) => s.status === 'completed').length;
 		const previous = Number(planEl.dataset.ratio || 0), ratio = steps.length ? done / steps.length : 0;
 		planEl.textContent = '';
-		const head = document.createElement('div'); head.className = 'plan-head';
+		const head = document.createElement('button'); head.type = 'button'; head.className = 'plan-head';
+		head.setAttribute('aria-expanded', String(!planCollapsed)); head.setAttribute('aria-label', planCollapsed ? 'Déplier le plan' : 'Replier le plan'); head.title = planCollapsed ? 'Déplier le plan' : 'Replier le plan';
+		const chev = icon('chevron-right', 'plan-chev');
 		const title = document.createElement('span'); title.className = 'title'; title.textContent = 'Plan';
+		const now = steps.find((s) => s.status === 'in_progress') || steps.find((s) => s.status !== 'completed');
+		const summary = document.createElement('span'); summary.className = 'plan-now'; summary.textContent = planCollapsed && now ? String(now.step) : '';
 		const count = document.createElement('span'); count.className = 'plan-count'; count.textContent = done + '/' + steps.length;
-		head.append(title, count);
+		head.append(chev, title, summary, count);
+		head.addEventListener('click', () => { planCollapsed = !planCollapsed; renderPlan(lastPlanSteps); });
 		const track = document.createElement('div'); track.className = 'plan-track';
 		track.setAttribute('role', 'progressbar'); track.setAttribute('aria-label', 'Avancement du plan');
 		track.setAttribute('aria-valuemin', '0'); track.setAttribute('aria-valuemax', String(steps.length)); track.setAttribute('aria-valuenow', String(done));
@@ -1525,6 +1562,7 @@ const SCRIPT = String.raw`
 			if (status === 'in_progress') { r.setAttribute('aria-current', 'step'); }
 			r.append(mark, t); list.appendChild(r);
 		}
+		planEl.classList.toggle('collapsed', planCollapsed);
 		planEl.append(head, track, list);
 		planEl.dataset.ratio = String(ratio);
 		planEl.classList.toggle('complete', done === steps.length);
@@ -1598,6 +1636,71 @@ const SCRIPT = String.raw`
 		}
 		card.appendChild(actions); log.appendChild(card); scrollDown();
 	}
+	// ---------- ask_user: the agent's questions as a form, docked above the composer ----------
+	const asks = [];
+	function showAsk(id, questions) {
+		if (typeof id !== 'string' || !Array.isArray(questions) || asks.some((a) => a.id === id)) { return; }
+		asks.push({ id, questions });
+		if (asks.length === 1) { renderAsk(); }
+	}
+	function closeAsk(id) {
+		const at = asks.findIndex((a) => a.id === id);
+		if (at < 0) { return; }
+		asks.splice(at, 1);
+		if (at === 0) { renderAsk(); }
+	}
+	function renderAsk() {
+		const dock = $('askDock');
+		dock.textContent = '';
+		const ask = asks[0];
+		dock.hidden = !ask;
+		if (!ask) { return; }
+		const head = document.createElement('div'); head.className = 'qform-head';
+		head.appendChild(document.createTextNode('Shilo a besoin de votre décision'));
+		const count = document.createElement('span'); count.className = 'count'; count.textContent = ask.questions.length + ' question' + (ask.questions.length > 1 ? 's' : ''); head.appendChild(count);
+		dock.appendChild(head);
+		const fields = [];
+		ask.questions.forEach((q, qi) => {
+			if (!q || typeof q.question !== 'string') { return; }
+			const set = document.createElement('fieldset');
+			const legend = document.createElement('legend'); legend.textContent = (ask.questions.length > 1 ? (qi + 1) + '. ' : '') + q.question; set.appendChild(legend);
+			const name = 'qform-' + ask.id + '-' + qi;
+			const inputs = [];
+			(Array.isArray(q.options) ? q.options : []).forEach((o, oi) => {
+				const label = document.createElement('label'); label.className = 'qform-opt';
+				const box = document.createElement('input'); box.type = q.multiple ? 'checkbox' : 'radio'; box.name = name; box.value = String(o.label);
+				if (oi === 0 && !q.multiple) { box.checked = true; }
+				const body = document.createElement('span');
+				const strong = document.createElement('strong'); strong.textContent = String(o.label); body.appendChild(strong);
+				if (oi === 0) { const rec = document.createElement('span'); rec.className = 'rec'; rec.textContent = 'recommandé'; body.appendChild(rec); }
+				if (o.description) { const d = document.createElement('span'); d.className = 'desc'; d.textContent = String(o.description); body.appendChild(d); }
+				label.append(box, body); set.appendChild(label); inputs.push(box);
+			});
+			const other = document.createElement('textarea'); other.className = 'qform-other'; other.rows = 1;
+			other.placeholder = inputs.length ? 'Autre réponse ou précision (facultatif)' : 'Votre réponse';
+			other.setAttribute('aria-label', 'Autre réponse : ' + q.question);
+			set.appendChild(other);
+			dock.appendChild(set);
+			fields.push({ id: q.id, question: q.question, inputs, other });
+		});
+		const actions = document.createElement('div'); actions.className = 'actions';
+		const submitAsk = () => {
+			const answers = fields.map((f) => ({ id: f.id, choices: f.inputs.filter((i) => i.checked).map((i) => i.value), other: f.other.value.trim() }));
+			const summary = fields.map((f, i) => '• ' + f.question + '\n  → ' + ([...answers[i].choices, ...(answers[i].other ? ['« ' + answers[i].other + ' »'] : [])].join(' + ') || 'sans réponse')).join('\n');
+			vscode.postMessage({ type: 'askAnswer', id: ask.id, answers });
+			const el = add('user qform-summary', summary);
+			if (cockpitActive) { showInCockpitNotice(el.cloneNode(true)); }
+			closeAsk(ask.id);
+		};
+		actions.append(button('Valider', 'Envoyer les réponses à Shilo (Ctrl+Entrée)', submitAsk, 'primary'),
+			button('Laisser Shilo décider', 'Répondre sans choix : Shilo prend l\'option la plus prudente', () => {
+				for (const f of fields) { for (const i of f.inputs) { i.checked = false; } f.other.value = ''; }
+				submitAsk();
+			}, 'secondary'));
+		dock.appendChild(actions);
+		dock.onkeydown = (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); submitAsk(); } };
+		const first = dock.querySelector('input, textarea'); if (first) { first.focus(); }
+	}
 	function planApproval() {
 		const card = document.createElement('div'); card.className = 'card';
 		const title = document.createElement('div'); title.textContent = 'Exécuter ce plan ?'; card.appendChild(title);
@@ -1644,6 +1747,8 @@ const SCRIPT = String.raw`
 				break;
 			}
 			case 'plan': if (cockpitActive) { break; } dropEmptyAssistant(); renderPlan(m.steps); break;
+			case 'ask': showAsk(m.id, m.questions); break;
+			case 'askClosed': closeAsk(m.id); break;
 			case 'harness': renderHud(m); break;
 			case 'changes': {
 				dropEmptyAssistant();
@@ -1790,7 +1895,7 @@ const SCRIPT = String.raw`
 			}
 			case 'skills': skillList = Array.isArray(m.items) ? m.items : []; $('skillBtn').hidden = skillList.length === 0; break;
 			case 'commands': COMMANDS = BUILTIN_COMMANDS.concat(Array.isArray(m.items) ? m.items.filter((c) => c && typeof c.name === 'string' && typeof c.description === 'string') : []); break;
-			case 'skillSuggestions': if (m.forText === input.value.trim()) { suggestedSkills = Array.isArray(m.names) ? m.names : []; renderSkills(); } break;
+			case 'skillSuggestions': if (m.forText === input.value.trim()) { suggestedSkills = Array.isArray(m.names) ? m.names.filter((n) => typeof n === 'string') : []; suggestPending = m.final === false; renderSkills(); } break;
 			case 'attachments': attached = Array.isArray(m.items) ? m.items : []; renderAttachments(); break;
 			case 'notice': notice(String(m.text)); break;
 			case 'contextInfo':

@@ -9,7 +9,7 @@ import * as path from 'path';
 import type { ToolDefinition } from '../azureClient';
 import { BROWSER_ACTIONS, BROWSER_KEYS, parseBrowserSteps } from './browserSteps.ts';
 
-export type AgentToolName = 'create_document' | 'read_document' | 'graph_query' | 'use_skill' | 'find_files' | 'read_file' | 'list_dir' | 'search' | 'edit_file' | 'write_file' | 'run_command' | 'update_plan' | 'remember' | 'search_conversations' | 'db_query' | 'screenshot' | 'task' | 'browser';
+export type AgentToolName = 'create_document' | 'read_document' | 'graph_query' | 'use_skill' | 'find_files' | 'read_file' | 'list_dir' | 'search' | 'edit_file' | 'write_file' | 'run_command' | 'update_plan' | 'remember' | 'search_conversations' | 'db_query' | 'screenshot' | 'task' | 'browser' | 'ask_user';
 
 /** Tools that change the workspace or run code require the user's approval. */
 export const APPROVAL_REQUIRED: ReadonlySet<AgentToolName> = new Set(['edit_file', 'write_file', 'run_command', 'create_document', 'browser']);
@@ -65,6 +65,8 @@ export type PlanStatus = 'pending' | 'in_progress' | 'completed';
 export interface PlanStep { readonly step: string; readonly status: PlanStatus }
 const PLAN_STATUSES: readonly string[] = ['pending', 'in_progress', 'completed'];
 const MAX_PLAN_STEPS = 30;
+export const MAX_ASK_QUESTIONS = 6;
+const MAX_ASK_OPTIONS = 6;
 
 export const MAX_READ_CHARS = 40_000;
 export const MAX_OUTPUT_CHARS = 12_000;
@@ -165,6 +167,30 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
 			},
 		},
 	}, ['steps']),
+	fn('ask_user', 'Pose à l\'utilisateur une ou plusieurs questions à choix dans un formulaire, puis attend ses réponses (le résultat de l\'outil). À utiliser pour les décisions que tu ne peux pas prendre seul (paquets à installer, option d\'architecture, périmètre) au lieu de les écrire en texte. 2 à 5 options courtes par question, ton choix recommandé en premier ; l\'utilisateur peut aussi répondre librement.', {
+		questions: {
+			type: 'array',
+			description: `1 à ${MAX_ASK_QUESTIONS} questions.`,
+			items: {
+				type: 'object',
+				properties: {
+					question: { type: 'string', description: 'Question complète et précise.' },
+					options: {
+						type: 'array',
+						items: {
+							type: 'object',
+							properties: { label: { type: 'string', description: 'Choix court (1 à 6 mots).' }, description: { type: 'string', description: 'Conséquence du choix, une phrase.' } },
+							required: ['label'],
+							additionalProperties: false,
+						},
+					},
+					multiple: { type: 'boolean', description: 'true si plusieurs choix peuvent être cochés.' },
+				},
+				required: ['question', 'options'],
+				additionalProperties: false,
+			},
+		},
+	}, ['questions']),
 	fn('update_plan', 'Affiche ou met à jour la liste des étapes de la tâche en cours (visible par l\'utilisateur). À utiliser pour toute tâche de plus de deux étapes : envoie la liste complète à chaque fois, avec au plus une étape in_progress.', {
 		steps: {
 			type: 'array',
@@ -177,6 +203,60 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
 		},
 	}, ['steps']),
 ];
+
+export interface AskOption { readonly label: string; readonly description?: string }
+export interface AskQuestion { readonly id: string; readonly question: string; readonly options: readonly AskOption[]; readonly multiple: boolean }
+/** One answer of the form: the options picked and an optional free text. */
+export interface AskAnswer { readonly id: string; readonly choices: readonly string[]; readonly other?: string }
+
+/** Validates the questions of an `ask_user` call (model output: untrusted, bounded). */
+export function parseAskQuestions(value: unknown): AskQuestion[] | undefined {
+	if (!Array.isArray(value) || value.length === 0 || value.length > MAX_ASK_QUESTIONS) {
+		return undefined;
+	}
+	const questions: AskQuestion[] = [];
+	for (const [index, item] of value.entries()) {
+		const question = (item as { question?: unknown } | null)?.question;
+		const rawOptions = (item as { options?: unknown } | null)?.options;
+		if (typeof question !== 'string' || !question.trim() || !Array.isArray(rawOptions)) {
+			return undefined;
+		}
+		const options: AskOption[] = [];
+		for (const option of rawOptions.slice(0, MAX_ASK_OPTIONS)) {
+			const label = (option as { label?: unknown } | null)?.label;
+			const description = (option as { description?: unknown } | null)?.description;
+			if (typeof label === 'string' && label.trim() && !options.some(o => o.label === label.trim().slice(0, 120))) {
+				options.push(typeof description === 'string' && description.trim() ? { label: label.trim().slice(0, 120), description: description.trim().slice(0, 300) } : { label: label.trim().slice(0, 120) });
+			}
+		}
+		questions.push({ id: `q${index + 1}`, question: question.trim().slice(0, 500), options, multiple: (item as { multiple?: unknown }).multiple === true });
+	}
+	return questions;
+}
+
+/** Validates the answers sent back by the panel against the questions asked. */
+export function parseAskAnswers(questions: readonly AskQuestion[], value: unknown): AskAnswer[] | undefined {
+	if (!Array.isArray(value)) {
+		return undefined;
+	}
+	return questions.map(question => {
+		const raw = value.find(entry => (entry as { id?: unknown } | null)?.id === question.id) as { choices?: unknown; other?: unknown } | undefined;
+		const labels = new Set(question.options.map(option => option.label));
+		const choices = Array.isArray(raw?.choices) ? raw.choices.filter((choice): choice is string => typeof choice === 'string' && labels.has(choice)) : [];
+		const other = typeof raw?.other === 'string' ? raw.other.trim().slice(0, 2000) : '';
+		return { id: question.id, choices: question.multiple ? [...new Set(choices)] : choices.slice(0, 1), ...(other ? { other } : {}) };
+	});
+}
+
+/** The answers as the model reads them: one line per question. */
+export function formatAskAnswers(questions: readonly AskQuestion[], answers: readonly AskAnswer[]): string {
+	const lines = questions.map(question => {
+		const answer = answers.find(entry => entry.id === question.id);
+		const parts = [...(answer?.choices ?? []), ...(answer?.other ? [`« ${answer.other} »`] : [])];
+		return `- ${question.question}\n  → ${parts.length ? parts.join(' + ') : 'sans réponse : à toi de choisir l\'option la plus prudente et de le signaler'}`;
+	});
+	return `Réponses de l'utilisateur :\n${lines.join('\n')}`;
+}
 
 /** The tool definitions offered to the model in the given mode. */
 export function toolsForMode(mode: PermissionMode): readonly ToolDefinition[] {
@@ -234,7 +314,7 @@ export type ParsedCall =
 
 const NAMES = new Set<string>(TOOL_DEFINITIONS.map(t => t.function.name));
 const STRING_ARGS: Record<AgentToolName, readonly string[]> = {
-	create_document: ['path', 'content'], read_document: ['path'], graph_query: ['query'], use_skill: ['name'], find_files: ['query'], read_file: ['path'], list_dir: ['path'], search: ['pattern'], edit_file: ['path', 'old_string', 'new_string'], write_file: ['path', 'content'], run_command: ['command'], update_plan: [], remember: ['fact'], search_conversations: ['query'], db_query: ['sql'], screenshot: ['url'], task: ['task'], browser: [],
+	create_document: ['path', 'content'], read_document: ['path'], graph_query: ['query'], use_skill: ['name'], find_files: ['query'], read_file: ['path'], list_dir: ['path'], search: ['pattern'], edit_file: ['path', 'old_string', 'new_string'], write_file: ['path', 'content'], run_command: ['command'], update_plan: [], remember: ['fact'], search_conversations: ['query'], db_query: ['sql'], screenshot: ['url'], task: ['task'], browser: [], ask_user: [],
 };
 
 export function parseToolCall(name: string, rawArguments: string): ParsedCall {

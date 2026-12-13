@@ -298,6 +298,7 @@ export class AgentToolRunner {
 					return { ok: report.ok, label: `Sous-agent ${agent} : ${text('task').slice(0, 60)}`, result: await this.fitOutput(root, report.text) };
 				}
 				case 'update_plan': return { ok: true, label: 'Plan mis à jour', result: 'Plan affiché à l\'utilisateur.' };
+				case 'ask_user': return { ok: false, label: 'Question indisponible', result: 'ask_user n\'est disponible que pour l\'agent principal.' };
 				case 'remember': return await this.rememberFact(root, text('fact'));
 				case 'search_conversations': {
 					const found = this.searchConversations(text('query'));
