@@ -275,7 +275,7 @@ let pinnedPlanOpen = true;
  * The plan of the conversation (it outlives each mission), pinned at the top of the flux while it
  * scrolls: the progress of the whole work stays in view, also between missions.
  */
-export function renderPinnedPlan(steps: readonly PlanStepPayload[], running: boolean, rerender: () => void): HTMLElement | undefined {
+export function renderPinnedPlan(steps: readonly PlanStepPayload[], running: boolean, rerender: () => void, onContinue?: (text: string) => void): HTMLElement | undefined {
 	if (!steps.length) {
 		return undefined;
 	}
@@ -295,8 +295,18 @@ export function renderPinnedPlan(steps: readonly PlanStepPayload[], running: boo
 		h('span', { class: `sh-pin-count sh-mono${done === total ? ' is-done' : ''}`, text: state ? `${done}/${total} · ${state}` : `${done}/${total}` }));
 	const track = h('div', { class: 'sh-pin-track', attrs: { role: 'progressbar', 'aria-label': 'Avancement du plan', 'aria-valuemin': 0, 'aria-valuemax': total, 'aria-valuenow': done } },
 		h('div', { class: 'sh-pin-bar', css: { transform: `scaleX(${done / total})` } }));
+	// Once the agent stopped with steps left, one click resumes the plan from its next step.
+	const next = !running && onContinue ? steps.find(step => step.status !== 'done') : undefined;
+	const resume = next && h('div', { class: 'sh-pin-actions' },
+		button({
+			class: 'sh-pin-continue',
+			label: `Continuer le plan : ${next.label}`,
+			attrs: { title: next.label },
+			onClick: () => onContinue!(`Continue le plan : passe à l'étape « ${next.label} » et exécute-la maintenant (code, tests), puis coche-la avec update_plan.`),
+		}, icon('chevron', 14), h('span', { text: 'Continuer' })),
+		h('span', { class: 'sh-pin-next', text: next.label }));
 	return h('section', { class: `sh-pin${pinnedPlanOpen ? '' : ' is-collapsed'}${done === total ? ' is-complete' : ''}`, attrs: { 'aria-label': 'Plan de la conversation' } },
-		head, track, pinnedPlanOpen && planList(steps, running));
+		head, track, pinnedPlanOpen && planList(steps, running), resume);
 }
 
 function renderPlan(ctx: Ctx): HTMLElement {

@@ -377,11 +377,13 @@ export class ESBuildTranspiler implements ITranspiler {
 
 			const outBase = this._cmdLine.options.outDir ?? file.base;
 			const outPath = this._outputFileNames.getOutputFileName(file.path);
+			// esbuild ignores `rewriteRelativeImportExtensions`: apply it, as tsc would.
+			const code = this._cmdLine.options.rewriteRelativeImportExtensions ? rewriteRelativeTsImports(result.code) : result.code;
 
 			this.onOutfile!(new Vinyl({
 				path: outPath,
 				base: outBase,
-				contents: Buffer.from(result.code),
+				contents: Buffer.from(code),
 			}));
 
 			this._logFn('Transpile', `esbuild took ${Date.now() - t1}ms for ${file.path}`);
@@ -407,6 +409,18 @@ export class ESBuildTranspiler implements ITranspiler {
 		}
 		return moduleKind === ts.ModuleKind.CommonJS ? 'cjs' : 'esm';
 	}
+}
+
+/**
+ * Rewrites relative `.ts` / `.mts` / `.cts` module specifiers in `require`, `import` and `export`
+ * to their JavaScript extension (`./a.ts` -> `./a.js`), as tsc does with `rewriteRelativeImportExtensions`.
+ */
+export function rewriteRelativeTsImports(code: string): string {
+	return code.replace(/(?<prefix>\b(?:require|import)\s*\(\s*|\bfrom\s*|\bimport\s+)(?<quote>["'])(?<spec>\.{1,2}\/[^"'\n]*?)\.(?<ext>[mc]?)ts\k<quote>/g,
+		(match, ...args) => {
+			const groups = args[args.length - 1] as { prefix: string; quote: string; spec: string; ext: string };
+			return groups.spec.endsWith('.d') ? match : `${groups.prefix}${groups.quote}${groups.spec}.${groups.ext}js${groups.quote}`;
+		});
 }
 
 function _isDefaultEmpty(src: string): boolean {
