@@ -19,6 +19,24 @@ const MAX_SUMMARY = 20_000;
 export function toolKind(name) {
     return KIND_OF_TOOL[name];
 }
+/** Commands that check the work: tests, type checks, linters, builds, route lists. */
+const VERIFY_COMMAND = /\b(?:test|tests|phpunit|pest|vitest|jest|mocha|pytest|tsc|types?:check|typecheck|lint|eslint|oxlint|stylelint|phpstan|psalm|pint\s+--test|route:list|build|check|verify|php\d*\s+-l)\b/;
+/** Commands that only read (listing, grep, git status/log/diff…): exploration. */
+const READ_COMMAND = /^\s*(?:cd\s+\S+\s*&&\s*)?(?:ls|cat|head|tail|sed\s+-n|grep|rg|find|tree|wc|pwd|echo|printf|stat|which|git\s+(?:status|log|show|diff|ls-files|grep|blame|rev-parse))\b/;
+/** The phase a tool call belongs to, before taking the current phase into account. */
+export function toolPhase(kind, command = '') {
+    if (kind === 'edit') {
+        return 'edit';
+    }
+    if (kind !== 'command') {
+        return 'explore';
+    }
+    if (VERIFY_COMMAND.test(command)) {
+        return 'verify';
+    }
+    // Reading commands explore; the others (make:model, composer require, npm install…) change the project.
+    return READ_COMMAND.test(command) ? 'explore' : 'edit';
+}
 function text(value) {
     return typeof value === 'string' ? value : '';
 }
@@ -87,17 +105,27 @@ export class MissionEmitter {
         this.startedAt = this.now();
         this.emit('mission.started', { title: '', prompt: info.prompt.slice(0, 4000), repo: info.repo, branch: info.branch, attachments: info.attachments });
     }
+    /**
+     * Moves the mission forward to `phase`, in the fixed order Explorer → Plan → Modifier → Vérifier:
+     * the current phase is closed and the ones jumped over are marked skipped. Never goes back.
+     * Returns the phase the mission is in afterwards.
+     */
     enter(phase) {
         const order = PHASES.indexOf(phase);
-        if (this.phase !== undefined && PHASES.indexOf(this.phase) >= order) {
-            return;
+        const from = this.phase === undefined ? -1 : PHASES.indexOf(this.phase);
+        if (from >= order) {
+            return this.phase;
         }
         if (this.phase !== undefined) {
             this.emit('phase.changed', { phase: this.phase, status: 'done' });
             this.doneOnce.add(this.phase);
         }
+        for (let i = from + 1; i < order; i++) {
+            this.emit('phase.changed', { phase: PHASES[i], status: 'skipped' });
+        }
         this.phase = phase;
         this.emit('phase.changed', { phase, status: 'active' });
+        return phase;
     }
     plan(steps) {
         this.enter('plan');
@@ -119,12 +147,13 @@ export class MissionEmitter {
             return;
         }
         const target = toolTarget(name, args);
-        this.enter(kind === 'edit' ? 'edit' : kind === 'command' ? 'verify' : 'explore');
+        // A tool belongs to the phase the mission is in: a read during the checks is part of the checks.
+        const phase = this.enter(toolPhase(kind, name === 'run_command' ? text(args.command) : ''));
         this.tools.set(toolId, { kind, target, startedAt: this.now(), args });
         if (kind === 'read' || kind === 'edit') {
             this.known.add(target);
         }
-        this.emit('tool.started', { toolId, kind, target });
+        this.emit('tool.started', { toolId, kind, target, phase });
         this.emit('status', { text: statusFor(kind, target) });
     }
     /** `startLine`: line of the change in the file after the edit, when known (diff gutter). */

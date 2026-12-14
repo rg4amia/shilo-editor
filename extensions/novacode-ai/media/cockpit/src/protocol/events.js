@@ -16,9 +16,9 @@ const isStringArray = (value) => Array.isArray(value) && value.every(isString);
 const oneOf = (value, options) => options.includes(value);
 const PAYLOAD_GUARDS = {
     'mission.started': p => isString(p.title) && isString(p.prompt) && isString(p.repo) && isString(p.branch) && isStringArray(p.attachments),
-    'phase.changed': p => oneOf(p.phase, PHASES) && oneOf(p.status, ['active', 'done']),
+    'phase.changed': p => oneOf(p.phase, PHASES) && oneOf(p.status, ['active', 'done', 'skipped']),
     'plan.updated': p => Array.isArray(p.steps) && p.steps.every(s => isRecord(s) && isString(s.id) && isString(s.label) && oneOf(s.status, ['todo', 'doing', 'done'])),
-    'tool.started': p => isString(p.toolId) && oneOf(p.kind, ['read', 'search', 'edit', 'command']) && isString(p.target),
+    'tool.started': p => isString(p.toolId) && oneOf(p.kind, ['read', 'search', 'edit', 'command']) && isString(p.target) && (p.phase === undefined || oneOf(p.phase, PHASES)),
     'tool.finished': p => isString(p.toolId) && oneOf(p.status, ['ok', 'failed']) && isNumber(p.durationMs) && (p.summary === undefined || isString(p.summary)) && (p.error === undefined || isString(p.error)),
     'insight': p => isString(p.text) && isStringArray(p.refs),
     'diff.chunk': p => isString(p.path) && isString(p.hunkId) && isString(p.header) && typeof p.final === 'boolean'

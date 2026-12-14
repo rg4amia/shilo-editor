@@ -135,6 +135,11 @@ export function reduce(state, action) {
                     phases[phase] = { status: 'active', startedAt: phases[phase].startedAt ?? t };
                 });
             }
+            else if (status === 'skipped') {
+                next = setPhases(next, phases => {
+                    phases[phase] = { status: 'skipped' };
+                });
+            }
             else {
                 next = setPhases(next, phases => {
                     phases[phase] = { status: 'done', startedAt: phases[phase].startedAt ?? t, endedAt: t };
@@ -151,7 +156,7 @@ export function reduce(state, action) {
         }
         case 'tool.started': {
             const p = event.payload;
-            const phase = phaseOfTool(p.kind);
+            const phase = p.phase ?? phaseOfTool(p.kind);
             const record = { toolId: p.toolId, kind: p.kind, target: p.target, phase, status: 'running', startedAt: t };
             let next = { ...base, tools: [...base.tools.filter(tool => tool.toolId !== p.toolId), record] };
             if (!next.explicitPhases) {
@@ -250,7 +255,7 @@ export function planProgress(state) {
 }
 /** Number of phases done, for « 4 / 4 ». */
 export function phasesDone(state) {
-    return PHASES.filter(phase => state.phases[phase].status === 'done').length;
+    return PHASES.filter(phase => state.phases[phase].status === 'done' || state.phases[phase].status === 'skipped').length;
 }
 export function totalDiffStats(state) {
     return state.diffs.reduce((sum, diff) => {

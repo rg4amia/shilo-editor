@@ -6,7 +6,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { CockpitEvent, EventPayloads, EventType } from '../protocol/events.ts';
-import { isCockpitEvent, parseEventLines } from '../protocol/events.ts';
+import { PHASES, isCockpitEvent, parseEventLines } from '../protocol/events.ts';
+import { MissionEmitter, toolPhase } from '../protocol/bridge.ts';
 import { initialState, missionTitle, phaseMeta, planProgress, reduce, reduceAll, totalDiffStats, changedFiles, isStreamingDiff } from '../state/reducer.ts';
 import { buildGraph, inspectNode, typeErrorCount } from '../state/graph.ts';
 
@@ -234,4 +235,20 @@ test('bridge: agent calls become a valid, monotonic event stream that the reduce
 	assert.deepStrictEqual(m.hunk('src/Button.tsx', 'h1'), { path: 'src/Button.tsx', hunkId: 'h1', oldText: 'a\nb', newText: 'c' });
 	assert.strictEqual(insightOf('ok'), undefined);
 	assert.strictEqual(toolTarget('search', { pattern: 'useDropzone', path: 'src' }), 'src');
+});
+
+test('phases follow the fixed order: jumped phases are skipped, a later read stays in the current phase', () => {
+	const events: CockpitEvent[] = [];
+	const m = new MissionEmitter(event => events.push(event), () => 0);
+	m.start({ prompt: 'p', repo: 'r', branch: 'b', attachments: [] });
+	m.toolStarted('1', 'read_file', { path: 'a.ts' });
+	m.toolStarted('2', 'run_command', { command: 'git status --short' });
+	m.toolStarted('3', 'run_command', { command: 'php artisan test --compact' });
+	m.toolStarted('4', 'read_file', { path: 'b.ts' });
+	const state = reduceAll(events);
+	assert.deepStrictEqual({ phases: PHASES.map(p => state.phases[p].status), tools: state.tools.map(t => t.phase) }, { phases: ['done', 'skipped', 'skipped', 'active'], tools: ['explore', 'explore', 'verify', 'verify'] });
+});
+
+test('a command that changes the project belongs to Modifier, a check to Vérifier', () => {
+	assert.deepStrictEqual(['php84 artisan make:model Bed -m', 'composer require spatie/laravel-permission', 'npm run types:check', 'php85 -l app/Models/Bed.php', 'ls app/Models'].map(c => toolPhase('command', c)), ['edit', 'edit', 'verify', 'verify', 'explore']);
 });

@@ -67,3 +67,23 @@ export function parseFollowUps(reply: string): FollowUp[] {
 	}
 	return result;
 }
+
+/**
+ * Follow-ups known without the model: the next steps of the plan, then the blocking point or the
+ * « prochaine action » the answer ends with.
+ */
+export function localFollowUps(remainingSteps: readonly string[], answer: string): FollowUp[] {
+	const items: FollowUp[] = remainingSteps.slice(0, 2).map(step => ({ label: shortLabel(step), prompt: `Continue le plan : passe à l'étape « ${step} » et exécute-la maintenant (code, tests), puis coche-la avec update_plan.` }));
+	const blocked = /bloqu|blocage|non vérifié|échou|erreur|prochaine (?:action|étape)/i.test(answer);
+	if (blocked) {
+		items.push({ label: 'Corriger le blocage', prompt: 'Corrige le blocage restant signalé dans ta dernière réponse, relance les vérifications concernées, puis dis-moi ce qui est vert et ce qui ne l\'est pas.' });
+	}
+	items.push({ label: 'Vérifier le travail', prompt: 'Relance les tests et vérifications ciblés sur les fichiers modifiés et résume ce qui passe et ce qui échoue, sans rien modifier.' });
+	return items.slice(0, MAX_FOLLOW_UPS);
+}
+
+/** First words of a step, for a chip. */
+function shortLabel(step: string): string {
+	const text = step.replace(/^lot\s*\d+\s*[—-]\s*/i, '').trim();
+	return text.length > 40 ? `${text.slice(0, 39).trimEnd()}…` : text;
+}

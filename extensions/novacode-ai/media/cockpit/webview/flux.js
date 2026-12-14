@@ -23,7 +23,7 @@ export function renderMissionCard(ctx) {
     return h('section', { class: 'sh-card sh-mission', attrs: { 'aria-label': 'Mission' } }, h('div', { class: 'sh-label sh-mission-line' }, h('span', { class: 'sh-accent', text: 'MISSION' }), h('span', { class: 'sh-dot-sep', text: '·' }), h('span', { class: 'sh-chrono', text: clock(ctx.liveMs()) }), h('span', { class: 'sh-spacer' }), h('span', { class: 'sh-lower', text: tokens(state.usage.tokens) })), h('h1', { class: 'sh-mission-title', text: state.title }), phaseBar(ctx), h('div', { class: 'sh-phase-names', attrs: { 'aria-hidden': 'true' } }, ...PHASES.map(phase => h('span', { class: `sh-phase-name is-${state.phases[phase].status}`, text: PHASE_LABEL[phase] }))), h('div', { class: 'sh-chips' }, state.branch && h('span', { class: 'sh-chip' }, icon('branch', 13), state.branch), h('span', { class: 'sh-chip', text: plural(files, 'fichier', 'fichiers') }), repairs > 0 && h('span', { class: 'sh-chip sh-chip-warn', text: plural(repairs, 'auto-réparation', 'auto-réparations') })));
 }
 export function phaseBar(ctx) {
-    const bar = h('div', { class: 'sh-phasebar', attrs: { role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 4, 'aria-valuenow': PHASES.filter(p => ctx.state.phases[p].status === 'done').length, 'aria-label': 'Phases de la mission' } });
+    const bar = h('div', { class: 'sh-phasebar', attrs: { role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 4, 'aria-valuenow': PHASES.filter(p => ctx.state.phases[p].status === 'done' || ctx.state.phases[p].status === 'skipped').length, 'aria-label': 'Phases de la mission' } });
     for (const phase of PHASES) {
         bar.append(h('span', { class: `sh-phasebar-seg is-${ctx.state.phases[phase].status}` }));
     }
@@ -83,7 +83,7 @@ function isOpen(ctx, phase) {
         return manual;
     }
     const status = ctx.state.phases[phase].status;
-    if (status === 'pending') {
+    if (status === 'pending' || status === 'skipped') {
         return false;
     }
     // A finished mission folds its phases: the review view is the place for the result.
@@ -95,6 +95,9 @@ function phaseMetaText(ctx, phase) {
     const status = state.phases[phase].status;
     if (status === 'pending') {
         return 'en attente';
+    }
+    if (status === 'skipped') {
+        return 'non nécessaire';
     }
     const parts = [];
     if (phase === 'plan') {
@@ -128,11 +131,12 @@ function renderPhase(ctx, phase) {
     const status = ctx.state.phases[phase].status;
     const open = isOpen(ctx, phase);
     const bodyId = `sh-phase-${phase}`;
-    const node = h('span', { class: 'sh-node-dot', attrs: { 'aria-hidden': 'true' } }, status === 'done' && icon('check', 14));
+    const node = h('span', { class: 'sh-node-dot', attrs: { 'aria-hidden': 'true' } }, (status === 'done' || status === 'skipped') && icon('check', 14));
+    const closed = status === 'pending' || status === 'skipped';
     const head = button({
-        class: 'sh-phase-head', label: undefined, attrs: { 'aria-expanded': open, 'aria-controls': bodyId, disabled: status === 'pending' },
+        class: 'sh-phase-head', label: undefined, attrs: { 'aria-expanded': open, 'aria-controls': bodyId, disabled: closed },
         onClick: () => ctx.toggle(phase, !open),
-    }, h('span', { class: 'sh-phase-title', text: PHASE_LABEL[phase] }), h('span', { class: 'sh-meta', text: phaseMetaText(ctx, phase) }), status !== 'pending' && h('span', { class: `sh-fold${open ? ' is-open' : ''}` }, icon('chevron', 14)));
+    }, h('span', { class: 'sh-phase-title', text: PHASE_LABEL[phase] }), h('span', { class: 'sh-meta', text: phaseMetaText(ctx, phase) }), !closed && h('span', { class: `sh-fold${open ? ' is-open' : ''}` }, icon('chevron', 14)));
     const body = h('div', { class: 'sh-phase-body', attrs: { id: bodyId, hidden: !open } });
     if (open) {
         replaceChildren(body, ...phaseBody(ctx, phase));

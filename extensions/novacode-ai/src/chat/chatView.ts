@@ -26,7 +26,7 @@ import { matchSkills, skillPreamble } from '../skills/skillRouter';
 import { MAX_SUGGESTED_SKILLS, SKILL_SUGGEST_PROMPT, mergeSkillSuggestions, parseSkillSuggestions, skillSuggestInput } from '../skills/skillSuggest';
 import { MAX_STALLED_ROUNDS, gateMessage, harnessPhase, latestTasksProgress } from '../harness/projectGate';
 import { TraceEvent, appendTrace } from '../harness/trace';
-import { FOLLOW_UPS_PROMPT, followUpsInput, parseFollowUps } from './followUps';
+import { FOLLOW_UPS_PROMPT, type FollowUp, followUpsInput, localFollowUps, parseFollowUps } from './followUps';
 import { buildChatHtml } from './chatHtml';
 import { MissionEmitter } from '../protocol/bridge';
 import { type CockpitEvent, parseEventLines } from '../protocol/events';
@@ -1543,26 +1543,40 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 	 * After an answer, asks the model for 2 to 4 follow-up actions shown as buttons under it.
 	 * Best effort: any failure, cancellation or newer turn silently shows nothing.
 	 */
-	private async suggestFollowUps(config: AzureConfig, question: ChatMessage, answer: string, token: vscode.CancellationToken): Promise<void> {
-		if (!answer.trim() || typeof question.content !== 'string' || !vscode.workspace.getConfiguration('shilo').get<boolean>('followUps', true)) {
+	private async suggestFollowUps(config: AzureConfig, question: ChatMessage, answer: string): Promise<void> {
+		const prompt = typeof question.content === 'string' ? question.content : question.content?.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n') ?? '';
+		if (!answer.trim() || !prompt.trim() || !vscode.workspace.getConfiguration('shilo').get<boolean>('followUps', true)) {
 			return;
 		}
 		const sessionId = this.sessionId;
 		const turnCount = this.history.length;
+		const remaining = this.plan?.filter(step => step.status !== 'completed').map(step => step.step) ?? [];
+		// Its own token: the turn's token is disposed as soon as the turn ends.
+		const source = new vscode.CancellationTokenSource();
+		const timer = setTimeout(() => source.cancel(), 45_000);
+		let items: FollowUp[] = [];
 		try {
 			let reply = '';
-			for await (const part of streamChat(config, [{ role: 'system', content: FOLLOW_UPS_PROMPT }, { role: 'user', content: followUpsInput(question.content, answer, this.plan?.filter(step => step.status !== 'completed').map(step => step.step)) }], { token, idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS })) {
+			for await (const part of streamChat(config, [{ role: 'system', content: FOLLOW_UPS_PROMPT }, { role: 'user', content: followUpsInput(prompt, answer, remaining) }], { token: source.token, idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS })) {
 				reply += part;
 			}
-			if (this.cancellation || sessionId !== this.sessionId || turnCount !== this.history.length) {
-				return; // a new turn started meanwhile: these suggestions are stale
-			}
-			const items = parseFollowUps(reply);
-			if (items.length) {
-				this.post({ type: 'followUps', items });
-			}
-		} catch {
-			// suggestions are optional
+			items = parseFollowUps(reply);
+			this.trace({ stage: 'routing', name: 'followUps', ok: items.length > 0, detail: items.length ? items.map(item => item.label).join(' · ') : reply.slice(0, 200) });
+		} catch (error) {
+			this.trace({ stage: 'routing', name: 'followUps', ok: false, detail: error instanceof Error ? error.message.slice(0, 200) : 'erreur' });
+		} finally {
+			clearTimeout(timer);
+			source.dispose();
+		}
+		if (this.cancellation || sessionId !== this.sessionId || turnCount !== this.history.length) {
+			return; // a new turn started meanwhile: these suggestions are stale
+		}
+		// The model gave nothing usable: always offer at least what is known to remain.
+		if (!items.length) {
+			items = localFollowUps(remaining, answer);
+		}
+		if (items.length) {
+			this.post({ type: 'followUps', items });
 		}
 	}
 
@@ -2048,7 +2062,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 			// Whole turns that fit the budget; when older turns no longer fit, they are summarized instead of forgotten.
 			// Old tool outputs are cut hard first; the summary request only runs when that is still not enough.
 			if (leanContextWindow(this.history, budget).needsCompaction) {
-				this.post({ type: 'notice', text: 'Conversation longue : compactage automatique des anciens échanges…' });
+				this.post({ type: 'notice', text: 'Conversation longue : compactage automatique des anciens échanges…', transient: true });
 				await this.withRetries(config, () => this.compactHistory(config, 2, source.token), source.token);
 				currentTurnStart = this.history.indexOf(question);
 			}
@@ -2121,7 +2135,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 					if (problems) {
 						verifyRounds++;
 						this.trace({ stage: 'validation', name: 'verifyChanges', ok: false, detail: problems });
-					this.post({ type: 'notice', text: 'Vérification automatique : des erreurs ont été détectées, Shilo les corrige…' });
+					this.post({ type: 'notice', text: 'Vérification automatique : des erreurs ont été détectées, Shilo les corrige…', transient: true });
 						report = reply.trim() || report;
 						messages.push(assistant, { role: 'user', content: `[Vérification automatique] Des erreurs subsistent dans les fichiers que tu as modifiés. Corrige-les, puis termine.\n${problems}` });
 						continue;
@@ -2130,7 +2144,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 					if (expectAction && !actionNudged && !explore.acted()) {
 						actionNudged = true;
 						this.trace({ stage: 'gate', name: 'action', ok: false, detail: 'validation sans écriture' });
-						this.post({ type: 'notice', text: 'Plan validé mais rien n\'a encore été écrit : Shilo passe à l\'exécution…' });
+						this.post({ type: 'notice', text: 'Plan validé mais rien n\'a encore été écrit : Shilo passe à l\'exécution…', transient: true });
 						messages.push(assistant, { role: 'user', content: NO_ACTION_PROMPT });
 						continue;
 					}
@@ -2144,7 +2158,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 					if (gate) {
 						gateRounds++;
 						this.trace({ stage: 'gate', name: 'tasks', ok: false, detail: signature });
-						this.post({ type: 'notice', text: `Harness : ${progress?.done}/${progress?.total} tâches terminées, Shilo continue…` });
+						this.post({ type: 'notice', text: `Harness : ${progress?.done}/${progress?.total} tâches terminées, Shilo continue…`, transient: true });
 						report = reply.trim() || report;
 						messages.push(assistant, { role: 'user', content: gate });
 						continue;
@@ -2193,7 +2207,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 				const mayChange = parsedCalls.some(({ parsed }) => !parsed.ok || APPROVAL_REQUIRED.has(parsed.name) || parsed.name === 'task');
 				if (mayChange) {
 					if (this.checkpointPending) {
-						this.post({ type: 'notice', text: 'Instantané du projet en cours (le premier peut prendre quelques secondes sur un gros projet)…' });
+						this.post({ type: 'notice', text: 'Instantané du projet en cours (le premier peut prendre quelques secondes sur un gros projet)…', transient: true });
 					}
 					await this.turnCheckpoint;
 				}
@@ -2270,7 +2284,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 			this.mission?.finish(missionResult, missionResult === 'success' ? finalText || 'Mission terminée.' : 'La mission s\'est arrêtée avant la fin : la tâche n\'est pas terminée.');
 			this.post({ type: 'done', mode: this.mode, spec: this.mode === 'spec' ? specProgress(this.agentTools.changedFiles()) : undefined });
 			this.postUsage([...this.history]);
-			void this.suggestFollowUps(config, question, finalText || reply, source.token);
+			void this.suggestFollowUps(config, question, finalText || reply);
 		} catch (error) {
 			// Keep the work already done (tool calls with their results) so the conversation can resume;
 			// never leave a tool call without its result, the API would reject the history.

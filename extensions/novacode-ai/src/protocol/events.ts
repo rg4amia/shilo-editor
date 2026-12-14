@@ -19,9 +19,11 @@ export interface DiffLine { readonly op: DiffOp; readonly n: number; readonly te
 
 export interface EventPayloads {
 	'mission.started': { title: string; prompt: string; repo: string; branch: string; attachments: string[] };
-	'phase.changed': { phase: Phase; status: 'active' | 'done' };
+	/** `skipped`: the mission went past this phase without needing it. */
+	'phase.changed': { phase: Phase; status: 'active' | 'done' | 'skipped' };
 	'plan.updated': { steps: PlanStepPayload[] };
-	'tool.started': { toolId: string; kind: ToolKind; target: string };
+	/** `phase`: the step of the mission the tool belongs to (derived from `kind` when absent). */
+	'tool.started': { toolId: string; kind: ToolKind; target: string; phase?: Phase };
 	'tool.finished': { toolId: string; status: 'ok' | 'failed'; durationMs: number; summary?: string; error?: string };
 	'insight': { text: string; refs: string[] };
 	'diff.chunk': { path: string; hunkId: string; header: string; lines: DiffLine[]; final: boolean };
@@ -72,9 +74,9 @@ const oneOf = <T extends string>(value: unknown, options: readonly T[]): value i
 
 const PAYLOAD_GUARDS: { [T in EventType]: (p: Record<string, unknown>) => boolean } = {
 	'mission.started': p => isString(p.title) && isString(p.prompt) && isString(p.repo) && isString(p.branch) && isStringArray(p.attachments),
-	'phase.changed': p => oneOf(p.phase, PHASES) && oneOf(p.status, ['active', 'done']),
+	'phase.changed': p => oneOf(p.phase, PHASES) && oneOf(p.status, ['active', 'done', 'skipped']),
 	'plan.updated': p => Array.isArray(p.steps) && p.steps.every(s => isRecord(s) && isString(s.id) && isString(s.label) && oneOf(s.status, ['todo', 'doing', 'done'])),
-	'tool.started': p => isString(p.toolId) && oneOf(p.kind, ['read', 'search', 'edit', 'command']) && isString(p.target),
+	'tool.started': p => isString(p.toolId) && oneOf(p.kind, ['read', 'search', 'edit', 'command']) && isString(p.target) && (p.phase === undefined || oneOf(p.phase, PHASES)),
 	'tool.finished': p => isString(p.toolId) && oneOf(p.status, ['ok', 'failed']) && isNumber(p.durationMs) && (p.summary === undefined || isString(p.summary)) && (p.error === undefined || isString(p.error)),
 	'insight': p => isString(p.text) && isStringArray(p.refs),
 	'diff.chunk': p => isString(p.path) && isString(p.hunkId) && isString(p.header) && typeof p.final === 'boolean'

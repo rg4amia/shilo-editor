@@ -10,7 +10,7 @@ import { type CockpitEvent, type DiffLine, type Phase, type PlanStepPayload, typ
 /** A failure followed by a success on the same target within this delay is an auto-repair. */
 export const REPAIR_WINDOW_MS = 60_000;
 
-export type PhaseStatus = 'pending' | 'active' | 'done';
+export type PhaseStatus = 'pending' | 'active' | 'done' | 'skipped';
 export type MissionStatus = 'idle' | 'running' | 'success' | 'failed' | 'stopped';
 export type ToolStatus = 'running' | 'ok' | 'failed' | 'repaired' | 'cancelled';
 export type HunkDecision = 'pending' | 'accepted' | 'rejected';
@@ -260,6 +260,10 @@ export function reduce(state: MissionState, action: Action): MissionState {
 				next = setPhases(next, phases => {
 					phases[phase] = { status: 'active', startedAt: phases[phase].startedAt ?? t };
 				});
+			} else if (status === 'skipped') {
+				next = setPhases(next, phases => {
+					phases[phase] = { status: 'skipped' };
+				});
 			} else {
 				next = setPhases(next, phases => {
 					phases[phase] = { status: 'done', startedAt: phases[phase].startedAt ?? t, endedAt: t };
@@ -276,7 +280,7 @@ export function reduce(state: MissionState, action: Action): MissionState {
 		}
 		case 'tool.started': {
 			const p = event.payload;
-			const phase = phaseOfTool(p.kind);
+			const phase = p.phase ?? phaseOfTool(p.kind);
 			const record: ToolRecord = { toolId: p.toolId, kind: p.kind, target: p.target, phase, status: 'running', startedAt: t };
 			let next: MissionState = { ...base, tools: [...base.tools.filter(tool => tool.toolId !== p.toolId), record] };
 			if (!next.explicitPhases) {
@@ -389,7 +393,7 @@ export function planProgress(state: MissionState): { done: number; total: number
 
 /** Number of phases done, for « 4 / 4 ». */
 export function phasesDone(state: MissionState): number {
-	return PHASES.filter(phase => state.phases[phase].status === 'done').length;
+	return PHASES.filter(phase => state.phases[phase].status === 'done' || state.phases[phase].status === 'skipped').length;
 }
 
 export function totalDiffStats(state: MissionState): { added: number; removed: number } {

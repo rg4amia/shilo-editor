@@ -142,8 +142,8 @@ const STYLE = String.raw`
 	.msg code.link:hover .base { text-decoration: underline; }
 	.msg pre code { padding: 0; border: none; background: none; font-size: inherit; }
 	.msg td code, .msg th code { white-space: nowrap; }
-	.msg-actions > * { position: relative; top: -26px; background: var(--vscode-sideBar-background, var(--vscode-editor-background)); }
-	.msg-actions { display: flex; justify-content: flex-end; gap: 2px; height: 0; margin: 0; position: relative; z-index: 1; opacity: 0; transition: opacity var(--shilo-dur-fast) var(--shilo-ease-out); }
+	/* Under the answer, never over its last line: the row keeps its height even while hidden. */
+	.msg-actions { display: flex; justify-content: flex-end; gap: 2px; margin: -6px 0 var(--shilo-space-3); opacity: 0; transition: opacity var(--shilo-dur-fast) var(--shilo-ease-out); }
 	.msg.assistant:hover + .msg-actions, .msg-actions:hover, .msg-actions:focus-within, .msg-actions.latest { opacity: 1; }
 	.icon-btn { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-width: 22px; height: 22px; box-sizing: border-box; padding: 0 4px; border: none; border-radius: var(--shilo-radius-sm); background: none; color: var(--shilo-fg-muted); cursor: pointer; font: inherit; }
 	.icon-btn .ico { width: 14px; height: 14px; }
@@ -856,7 +856,13 @@ const SCRIPT = String.raw`
 		body.appendChild(t); el.appendChild(body);
 		return body;
 	}
-	function notice(text) { const el = add('', text); el.className = 'empty'; if (cockpitActive) { showInCockpitNotice(el); } return el; }
+	function notice(text, transient) { const el = add('', text); el.className = transient ? 'empty transient' : 'empty'; if (cockpitActive) { showInCockpitNotice(el); } return el; }
+	/** Progress notices (« Shilo corrige… », « Shilo continue… ») are removed once the agent stops. */
+	function clearTransientNotices() {
+		document.querySelectorAll('.empty.transient').forEach((el) => el.remove());
+		const box = $('cockpitNotice');
+		if (!box.hidden && !box.childElementCount) { box.hidden = true; }
+	}
 	// Autoscroll only while the reader is already at the bottom.
 	log.addEventListener('scroll', () => { stick = log.scrollHeight - log.scrollTop - log.clientHeight < 48; }, { passive: true });
 	function scrollDown(force) { if (force || stick) { log.scrollTop = log.scrollHeight; stick = true; } }
@@ -1787,7 +1793,7 @@ const SCRIPT = String.raw`
 			case 'checkpointFailed': { const b = lastUser && lastUser.querySelector('.rewind'); if (b) { b.remove(); } break; }
 			case 'prefill': if (typeof m.text === 'string') { input.value = m.text; resize(); input.focus(); } break;
 			case 'done':
-				dropEmptyAssistant(); setBusy(false);
+				dropEmptyAssistant(); setBusy(false); clearTransientNotices();
 				if (m.mode === 'plan' && lastAssistant && mode === 'plan') { planApproval(); }
 				if (m.mode === 'spec' && mode === 'spec' && m.spec && typeof m.spec.name === 'string' && typeof m.spec.phase === 'string') { specCard(m.spec); }
 				break;
@@ -1803,6 +1809,7 @@ const SCRIPT = String.raw`
 				break;
 			}
 			case 'error': {
+				clearTransientNotices();
 				dropEmptyAssistant();
 				const el = addError(String(m.text)); setBusy(false);
 				if (cockpitActive) { showInCockpitNotice(el.parentNode); }
@@ -1912,7 +1919,7 @@ const SCRIPT = String.raw`
 			case 'commands': COMMANDS = BUILTIN_COMMANDS.concat(Array.isArray(m.items) ? m.items.filter((c) => c && typeof c.name === 'string' && typeof c.description === 'string') : []); break;
 			case 'skillSuggestions': if (m.forText === input.value.trim()) { suggestedSkills = Array.isArray(m.names) ? m.names.filter((n) => typeof n === 'string') : []; suggestPending = m.final === false; renderSkills(); } break;
 			case 'attachments': attached = Array.isArray(m.items) ? m.items : []; renderAttachments(); break;
-			case 'notice': notice(String(m.text)); break;
+			case 'notice': notice(String(m.text), m.transient === true); break;
 			case 'contextInfo':
 				ctxAvailable = m.available === true;
 				$('ctxLabel').textContent = ctxAvailable ? String(m.label) : '';

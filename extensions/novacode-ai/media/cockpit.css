@@ -390,3 +390,9 @@ html.sh-cockpit .send-slot { margin-left: 4px; }
 .sh-pin-continue:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
 .sh-pin-next { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--sh-text-3); font-size: 12px; }
 .sh-next { margin-top: 4px; }
+
+/* ---------- a phase the mission went past without needing it ---------- */
+.sh-phase.is-skipped .sh-node-dot { border-color: var(--sh-text-3); color: var(--sh-text-3); }
+.sh-phase.is-skipped .sh-phase-title { color: var(--sh-text-3); }
+.sh-phasebar-seg.is-skipped { background: var(--sh-text-3); opacity: 0.5; }
+.sh-phase-name.is-skipped { color: var(--sh-text-3); }
