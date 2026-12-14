@@ -7,7 +7,7 @@ import { isCockpitEvent } from "../src/protocol/events.js";
 import { initialState, reduce, reduceAll } from "../src/state/reducer.js";
 import { button, h, icon, replaceChildren } from "./dom.js";
 import { clock } from "./format.js";
-import { renderAnswer, renderEarlierTurns, renderMissionCard, renderRail, renderStatusLine, renderUserBubble } from "./flux.js";
+import { renderAnswer, renderEarlierTurns, renderMissionCard, renderPinnedPlan, renderRail, renderStatusLine, renderUserBubble } from "./flux.js";
 import { renderGraphView } from "./graph-view.js";
 import { renderReview } from "./review.js";
 const VIEWS = [{ id: 'flux', label: 'Flux' }, { id: 'graph', label: 'Graphe' }, { id: 'review', label: 'Revue' }];
@@ -40,6 +40,8 @@ export class Cockpit {
     answer;
     /** The exchanges before the current mission. Built once per update: its open sections survive the frames. */
     turns = { items: [], element: undefined };
+    /** The plan of the conversation: it outlives each mission, unlike the mission's own plan. */
+    conversationPlan = [];
     constructor(headerRoot, mainRoot, host) {
         this.mainRoot = mainRoot;
         this.host = host;
@@ -80,6 +82,7 @@ export class Cockpit {
         this.replaying.head = undefined;
         this.followUps = [];
         this.turns = { items: [], element: undefined };
+        this.conversationPlan = [];
         this.view = 'flux';
         this.stick = true;
         this.syncTabs();
@@ -89,6 +92,12 @@ export class Cockpit {
     setTurns(items) {
         const valid = Array.isArray(items) ? items.filter((item) => typeof item?.prompt === 'string' && typeof item?.answer === 'string') : [];
         this.turns = { items: valid, element: valid.length ? renderEarlierTurns(valid, (element, text) => this.renderInto(element, text)) : undefined };
+        this.schedule();
+    }
+    /** Untrusted input (postMessage): the conversation plan, as `{ step, status: pending | in_progress | completed }`. */
+    setPlan(steps) {
+        const valid = Array.isArray(steps) ? steps.filter((item) => typeof item?.step === 'string' && typeof item?.status === 'string') : [];
+        this.conversationPlan = valid.slice(0, 50).map((item, index) => ({ id: String(index), label: item.step.slice(0, 300), status: item.status === 'completed' ? 'done' : item.status === 'in_progress' ? 'doing' : 'todo' }));
         this.schedule();
     }
     setFollowUps(items) {
@@ -247,7 +256,7 @@ export class Cockpit {
             this.fluxScroll = h('div', { class: 'sh-view sh-flux', on: { scroll: () => { const el = this.fluxScroll; this.stick = el.scrollHeight - el.scrollTop - el.clientHeight < 48; } } });
             replaceChildren(this.main, this.fluxScroll);
         }
-        replaceChildren(this.fluxScroll, this.turns.element, renderMissionCard(ctx), renderUserBubble(ctx), renderRail(ctx), renderAnswer(ctx), renderStatusLine(ctx));
+        replaceChildren(this.fluxScroll, renderPinnedPlan(this.conversationPlan.length ? this.conversationPlan : this.state.plan, this.state.status === 'running', () => this.schedule()), this.turns.element, renderMissionCard(ctx), renderUserBubble(ctx), renderRail(ctx), renderAnswer(ctx), renderStatusLine(ctx));
         if (this.stick && this.state.status === 'running') {
             this.fluxScroll.scrollTop = this.fluxScroll.scrollHeight;
         }

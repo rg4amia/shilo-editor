@@ -182,6 +182,9 @@ const STYLE = String.raw`
 	.plan .step.just-added, .plan.moved { animation: rise var(--shilo-dur-base) var(--shilo-ease-out); }
 	.plan.complete .plan-count { color: var(--shilo-ok); }
 	.plan.paused .plan-count::after { content: ' · en pause'; }
+	/* The live plan stays pinned at the top of the conversation while it scrolls, until its last step is done. */
+	#log > .card.plan.pinned { position: sticky; top: -12px; z-index: 4; margin-top: -12px; margin-left: -12px; margin-right: -12px; padding-left: calc(12px + var(--shilo-space-3)); padding-right: calc(12px + var(--shilo-space-3)); border-width: 0 0 1px; border-radius: 0; background: var(--vscode-sideBar-background, var(--vscode-editor-background)); }
+	#log > .card.plan.pinned .plan-steps { max-height: 30vh; overflow-y: auto; }
 	/* Harness HUD: progress ring with a rotating sheen, drifting aurora, burst on completion. */
 	@property --shilo-sweep { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
 	.hud { position: relative; isolation: isolate; overflow: hidden; display: flex; align-items: center; gap: var(--shilo-space-4); padding: var(--shilo-space-3) var(--shilo-space-4); border-color: color-mix(in srgb, var(--shilo-glow-2) 35%, var(--shilo-border)); }
@@ -567,7 +570,7 @@ const SCRIPT = String.raw`
 	let cockpit = null, cockpitActive = false;
 	const cockpitQueue = [];
 	/** Earlier exchanges received before the cockpit module was ready. */
-	let pendingTurns = null;
+	let pendingTurns = null, pendingPlan = null;
 	function setCockpitActive(active) {
 		cockpitActive = active;
 		$('log').hidden = active; $('cockpitMain').hidden = !active;
@@ -591,6 +594,7 @@ const SCRIPT = String.raw`
 		cockpit = window.ShiloCockpit.mount($('cockpitHeader'), $('cockpitMain'), cockpitHost);
 		for (const event of cockpitQueue.splice(0)) { cockpit.dispatch(event); }
 		if (pendingTurns) { cockpit.setTurns(pendingTurns); pendingTurns = null; }
+		if (pendingPlan) { cockpit.setPlan(pendingPlan); pendingPlan = null; }
 	}
 	mountCockpit();
 	window.addEventListener('shilo-cockpit-ready', mountCockpit);
@@ -1569,6 +1573,7 @@ const SCRIPT = String.raw`
 		planEl.append(head, track, list);
 		planEl.dataset.ratio = String(ratio);
 		planEl.classList.toggle('complete', done === steps.length);
+		planEl.classList.toggle('pinned', done < steps.length);
 		planEl.classList.remove('paused');
 		if (fresh || misplaced) {
 			if (current && current.isConnected && raw === '') { log.insertBefore(planEl, current); } else { log.appendChild(planEl); }
@@ -1749,7 +1754,11 @@ const SCRIPT = String.raw`
 				if (!current) { newAssistant(); }
 				break;
 			}
-			case 'plan': if (cockpitActive) { break; } dropEmptyAssistant(); renderPlan(m.steps); break;
+			case 'plan':
+				// The cockpit pins the conversation plan; the chat log keeps its own card for when the cockpit is not shown.
+				if (cockpit) { cockpit.setPlan(m.steps); } else { pendingPlan = m.steps; }
+				if (cockpitActive) { break; }
+				dropEmptyAssistant(); renderPlan(m.steps); break;
 			case 'ask': showAsk(m.id, m.questions); break;
 			case 'askClosed': closeAsk(m.id); break;
 			case 'harness': renderHud(m); break;

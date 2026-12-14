@@ -205,9 +205,38 @@ function exploreBody(ctx) {
         }), pills.length > shown.length && h('span', { class: 'sh-pill sh-mono', text: `+${pills.length - shown.length}` })),
     ];
 }
+// ---------- plan pinned at the top of the flux ----------
+/** Whether the pinned plan shows its steps (the header with the progress always stays). */
+let pinnedPlanOpen = true;
+/**
+ * The plan of the conversation (it outlives each mission), pinned at the top of the flux while it
+ * scrolls: the progress of the whole work stays in view, also between missions.
+ */
+export function renderPinnedPlan(steps, running, rerender) {
+    if (!steps.length) {
+        return undefined;
+    }
+    const done = steps.filter(step => step.status === 'done').length;
+    const total = steps.length;
+    const now = steps.find(step => step.status === 'doing') ?? steps.find(step => step.status !== 'done');
+    const state = done === total ? 'terminé' : running ? '' : `${total - done} à faire`;
+    const head = button({
+        class: 'sh-pin-head',
+        label: pinnedPlanOpen ? 'Replier le plan' : 'Déplier le plan',
+        attrs: { 'aria-expanded': String(pinnedPlanOpen) },
+        onClick: () => { pinnedPlanOpen = !pinnedPlanOpen; rerender(); },
+    }, icon('chevron', 14), h('span', { class: 'sh-label', text: 'Plan' }), h('span', { class: 'sh-pin-now', text: !pinnedPlanOpen && now ? now.label : '' }), h('span', { class: `sh-pin-count sh-mono${done === total ? ' is-done' : ''}`, text: state ? `${done}/${total} · ${state}` : `${done}/${total}` }));
+    const track = h('div', { class: 'sh-pin-track', attrs: { role: 'progressbar', 'aria-label': 'Avancement du plan', 'aria-valuemin': 0, 'aria-valuemax': total, 'aria-valuenow': done } }, h('div', { class: 'sh-pin-bar', css: { transform: `scaleX(${done / total})` } }));
+    return h('section', { class: `sh-pin${pinnedPlanOpen ? '' : ' is-collapsed'}${done === total ? ' is-complete' : ''}`, attrs: { 'aria-label': 'Plan de la conversation' } }, head, track, pinnedPlanOpen && planList(steps, running));
+}
 function renderPlan(ctx) {
+    return planList(ctx.state.plan, true);
+}
+/** The steps of a plan; once the agent stopped, a step left « doing » is shown as waiting. */
+function planList(steps, running) {
     const list = h('ul', { class: 'sh-plan' });
-    for (const step of ctx.state.plan) {
+    for (const raw of steps) {
+        const step = !running && raw.status === 'doing' ? { ...raw, status: 'todo' } : raw;
         list.append(h('li', { class: `sh-plan-step is-${step.status}` }, h('span', { class: 'sh-plan-mark', attrs: { 'aria-hidden': 'true' } }, step.status === 'done' && icon('check', 14)), h('span', { class: 'sh-plan-label', text: step.label }), h('span', { class: 'sh-sr', text: step.status === 'done' ? ' (fait)' : step.status === 'doing' ? ' (en cours)' : ' (à faire)' })));
     }
     return list;

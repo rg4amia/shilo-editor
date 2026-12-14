@@ -94,3 +94,45 @@ test('delegating to a worker counts as writing: the exploration budget starts ag
 	budget.record('task', true, { task: 'implémente', agent: 'worker' });
 	assert.deepStrictEqual({ before, worker, after: budget.check('search', { pattern: 'x' }).kind }, { before: 'refuse', worker: 'run', after: 'run' });
 });
+
+test('a batched read skips the files already read and unchanged', () => {
+	const budget = new ExploreBudget(0);
+	budget.check('read_file', { path: './a.ts' }, 'c1');
+	const decision = budget.check('read_file', { paths: ['a.ts', 'b.ts'] }, 'c2');
+	assert.deepStrictEqual(decision, { kind: 'run', args: { paths: ['b.ts'] }, note: '[Non relus, déjà reçus plus haut et inchangés : a.ts]' });
+});
+
+test('writing a file makes only that file readable again', () => {
+	const budget = new ExploreBudget(0);
+	budget.check('read_file', { paths: ['a.ts', 'b.ts'] }, 'c1');
+	budget.record('edit_file', true, { path: 'a.ts', old_string: 'x', new_string: 'y' });
+	assert.deepStrictEqual([budget.check('read_file', { path: 'a.ts' }).kind, budget.check('read_file', { path: 'b.ts' }).kind], ['run', 'refuse']);
+});
+
+test('only the reads whose output was cut from the context are forgotten', () => {
+	const budget = new ExploreBudget(0);
+	budget.check('read_file', { path: 'a.ts' }, 'c1');
+	budget.check('read_file', { path: 'b.ts' }, 'c2');
+	budget.forgetReads(new Set(['c1']));
+	assert.deepStrictEqual([budget.check('read_file', { path: 'a.ts' }).kind, budget.check('read_file', { path: 'b.ts' }).kind], ['run', 'refuse']);
+});
+
+test('the same search or read-only command is answered once from memory until a file changes', () => {
+	const budget = new ExploreBudget(0);
+	const kinds = [
+		budget.check('search', { pattern: 'Pharmacy' }).kind,
+		budget.check('search', { pattern: 'Pharmacy' }).kind,
+		budget.check('run_command', { command: 'sed -n 1,80p routes/api.php' }).kind,
+		budget.check('run_command', { command: 'sed -n 1,80p routes/api.php' }).kind,
+	];
+	budget.record('write_file', true, { path: 'routes/api.php', content: '' });
+	kinds.push(budget.check('search', { pattern: 'Pharmacy' }).kind);
+	assert.deepStrictEqual(kinds, ['run', 'refuse', 'run', 'refuse', 'run']);
+});
+
+test('a failed read can be retried', () => {
+	const budget = new ExploreBudget(0);
+	budget.check('read_file', { path: 'missing.ts' });
+	budget.record('read_file', false, { path: 'missing.ts' });
+	assert.equal(budget.check('read_file', { path: 'missing.ts' }).kind, 'run');
+});

@@ -87,13 +87,19 @@ function explores(name: AgentToolName, args: Readonly<Record<string, unknown>>):
 
 
 /** Default hard limit of exploration calls before the first write (the soft limit is half of it). */
-export const DEFAULT_EXPLORE_BUDGET = 800;
+export const DEFAULT_EXPLORE_BUDGET = 120;
 /** After a write, exploration until the next write gets this share of the budget. */
 const LATER_WINDOW_RATIO = 0.5;
 
 export type ExploreDecision =
-	| { readonly kind: 'run' }
+	| { readonly kind: 'run'; readonly args?: Readonly<Record<string, unknown>>; readonly note?: string }
 	| { readonly kind: 'refuse'; readonly message: string };
+
+/** Reads and searches that are answered from memory when made again on an unchanged project. */
+const REPEATABLE_TOOLS: ReadonlySet<AgentToolName> = new Set(['search', 'find_files', 'list_dir', 'graph_query', 'read_document']);
+
+const REREAD_MESSAGE = 'Déjà lu dans ce message et inchangé depuis : réutilise le contenu reçu plus haut au lieu de le relire. (S\'il a été raccourci, relance exactement le même appel.)';
+const REPEAT_MESSAGE = 'Même recherche déjà faite dans ce message, et aucun fichier n\'a changé depuis : réutilise le résultat reçu plus haut. (S\'il a été raccourci, relance exactement le même appel.)';
 
 /** Same JSON whatever the order of the keys. */
 function stableJson(value: unknown): string {
@@ -106,17 +112,39 @@ function stableJson(value: unknown): string {
 	return JSON.stringify(value) ?? 'null';
 }
 
+/** One form of a path for `a.ts`, `./a.ts` and `a.ts/`. */
+function normalizePath(value: string): string {
+	return value.trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
+}
+
+/** The files a read_file call asks for. */
+function readPaths(args: Readonly<Record<string, unknown>>): string[] {
+	const many = Array.isArray(args.paths) ? args.paths.filter((item): item is string => typeof item === 'string') : [];
+	return many.length ? many : typeof args.path === 'string' ? [args.path] : [];
+}
+
+/** Memory key of one file read (a range read is its own entry). */
+function readKey(path: string, args: Readonly<Record<string, unknown>>): string {
+	return `read:${normalizePath(path)}|${args.offset ?? ''}|${args.limit ?? ''}`;
+}
+
+/** What was read or searched since the last change, and in which tool call (to forget it when that output is cut). */
+interface Seen {
+	readonly callId: string | undefined;
+	/** The agent was already told it repeats this read: the next identical call runs. */
+	warned: boolean;
+}
+
 export class ExploreBudget {
 	private explored = 0;
 	private wrote = false;
 	private nudged = false;
 	private changed = false;
-	/** Signatures of reads answered since the last change on disk; true once the agent was told it repeats itself. */
-	private readonly reads = new Map<string, boolean>();
+	private readonly seen = new Map<string, Seen>();
 
 	private readonly hardLimit: number;
 
-	/** `hardLimit` 0 (or less) disables the limits; re-reads are still deduplicated. */
+	/** `hardLimit` 0 (or less) disables the limits; repeated reads are still deduplicated. */
 	constructor(hardLimit = DEFAULT_EXPLORE_BUDGET) {
 		this.hardLimit = hardLimit;
 	}
@@ -125,29 +153,54 @@ export class ExploreBudget {
 		return this.wrote ? Math.max(4, Math.round(this.hardLimit * LATER_WINDOW_RATIO)) : this.hardLimit;
 	}
 
-	/** Decides, before running it, whether a call may run. Records it when it runs. */
-	check(name: AgentToolName, args: Readonly<Record<string, unknown>>): ExploreDecision {
+	/**
+	 * Decides, before running it, whether a call may run, and remembers what it reads. A batched
+	 * read keeps only the files not read yet (`args` then replaces the call's arguments).
+	 */
+	check(name: AgentToolName, args: Readonly<Record<string, unknown>>, callId?: string): ExploreDecision {
 		const exploring = explores(name, args);
 		if (MUTATING_TOOLS.has(name) && !exploring) {
 			return { kind: 'run' };
 		}
+		let decision: ExploreDecision = { kind: 'run' };
 		if (name === 'read_file') {
-			const signature = stableJson(args);
-			const warned = this.reads.get(signature);
-			if (warned === false) {
-				this.reads.set(signature, true);
-				return { kind: 'refuse', message: 'Déjà lu dans ce message et inchangé depuis : réutilise le contenu reçu plus haut au lieu de le relire. (S\'il a été raccourci, relance exactement le même appel.)' };
+			const paths = readPaths(args);
+			const known = paths.filter(path => this.seen.has(readKey(path, args)));
+			const fresh = paths.filter(path => !this.seen.has(readKey(path, args)));
+			if (paths.length && !fresh.length) {
+				const entries = known.map(path => this.seen.get(readKey(path, args))!);
+				if (entries.some(entry => !entry.warned)) {
+					entries.forEach(entry => { entry.warned = true; });
+					return { kind: 'refuse', message: REREAD_MESSAGE };
+				}
+				entries.forEach(entry => { entry.warned = false; });
+			} else if (known.length) {
+				decision = { kind: 'run', args: { ...args, paths: fresh }, note: `[Non relus, déjà reçus plus haut et inchangés : ${known.join(', ')}]` };
 			}
-			this.reads.set(signature, false);
+			for (const path of fresh) {
+				this.seen.set(readKey(path, args), { callId, warned: false });
+			}
+		} else if (REPEATABLE_TOOLS.has(name) || (name === 'run_command' && exploring)) {
+			const key = `call:${name}:${stableJson(args)}`;
+			const entry = this.seen.get(key);
+			if (entry && !entry.warned) {
+				entry.warned = true;
+				return { kind: 'refuse', message: REPEAT_MESSAGE };
+			}
+			if (entry) {
+				entry.warned = false;
+			} else {
+				this.seen.set(key, { callId, warned: false });
+			}
 		}
 		if (!exploring) {
-			return { kind: 'run' };
+			return decision;
 		}
 		if (this.exhausted()) {
 			return { kind: 'refuse', message: `Budget d'exploration atteint (${this.explored} lectures, recherches ou commandes de lecture ${this.wrote ? 'depuis la dernière écriture' : 'sans aucune écriture'}) : n'explore plus, ni par les outils ni par des commandes grep/sed/cat/find. Passe à l'action maintenant avec ce que tu sais : écris (edit_file, write_file), ou réponds en signalant ce qui reste à vérifier.` };
 		}
 		this.explored++;
-		return { kind: 'run' };
+		return decision;
 	}
 
 	/** Whether the exploration budget is spent: further reads are refused until the next write. */
@@ -160,19 +213,44 @@ export class ExploreBudget {
 		return this.changed;
 	}
 
-	/** Earlier reads may have been cut from the context: re-reading them is allowed again. */
-	forgetReads(): void {
-		this.reads.clear();
+	/**
+	 * Earlier outputs were cut from the context: what they held may be read again. Without ids,
+	 * everything is forgotten.
+	 */
+	forgetReads(callIds?: ReadonlySet<string>): void {
+		if (!callIds) {
+			this.seen.clear();
+			return;
+		}
+		for (const [key, entry] of this.seen) {
+			if (entry.callId !== undefined && callIds.has(entry.callId)) {
+				this.seen.delete(key);
+			}
+		}
 	}
 
-	/** Records the result of a call that ran. */
+	/** Records the result of a call that ran (with the arguments it ran with). */
 	record(name: AgentToolName, ok: boolean, args: Readonly<Record<string, unknown>> = {}): void {
 		const worker = isWorkerTask(name, args);
+		if (!ok && name === 'read_file') {
+			// A failed read (missing file, path refused) may be retried with another path or once fixed.
+			readPaths(args).forEach(path => this.seen.delete(readKey(path, args)));
+		}
 		if (!ok || (!MUTATING_TOOLS.has(name) && !worker) || explores(name, args)) {
 			return;
 		}
 		this.changed = true;
-		this.reads.clear();
+		if (WRITE_TOOLS.has(name) && typeof args.path === 'string') {
+			// Only the written file and the searches (whose results may change) are stale.
+			const prefix = `read:${normalizePath(args.path)}|`;
+			for (const key of [...this.seen.keys()]) {
+				if (key.startsWith(prefix) || key.startsWith('call:')) {
+					this.seen.delete(key);
+				}
+			}
+		} else {
+			this.seen.clear(); // a command or a worker may have changed any file
+		}
 		if (WRITE_TOOLS.has(name) || worker) {
 			this.wrote = true;
 			this.explored = 0;

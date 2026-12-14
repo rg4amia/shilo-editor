@@ -182,7 +182,7 @@
 				},
 				"shilo.exploreBudget": {
 					"type": "number",
-					"default": 800,
+					"default": 120,
 					"minimum": 0,
 					"markdownDescription": "%config.exploreBudget%"
 				},

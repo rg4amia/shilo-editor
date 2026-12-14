@@ -370,3 +370,17 @@ html.sh-cockpit .send-slot { margin-left: 4px; }
 .sh-turn-body { display: flex; flex-direction: column; gap: 4px; padding: 4px 0 12px; border-bottom: 1px solid var(--sh-border); }
 .sh-turn-body .sh-user { max-height: 320px; overflow: auto; }
 @media (prefers-reduced-motion: reduce) { .sh-turns-summary::before, .sh-turn-summary::before { transition: none; } }
+
+/* ---------- plan pinned at the top of the flux ---------- */
+.sh-pin { position: sticky; top: calc(-1 * var(--sh-gutter)); z-index: 4; margin: calc(-1 * var(--sh-gutter)) calc(-1 * var(--sh-gutter)) 0; padding: 8px var(--sh-gutter) 10px; background: var(--sh-bg); border-bottom: 1px solid var(--sh-card-border); display: flex; flex-direction: column; gap: 6px; }
+.sh-pin-head { display: flex; align-items: center; gap: 8px; width: 100%; padding: 2px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: 6px; }
+.sh-pin-head > svg { flex: none; color: var(--sh-text-3); transform: rotate(90deg); transition: transform 120ms ease; }
+.sh-pin.is-collapsed .sh-pin-head > svg { transform: none; }
+.sh-pin-head:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 1px; }
+.sh-pin-now { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--sh-text-2); }
+.sh-pin-count { margin-left: auto; color: var(--sh-text-3); font-size: 11px; }
+.sh-pin-count.is-done { color: var(--sh-success); }
+.sh-pin-track { height: 2px; border-radius: 1px; background: var(--sh-card-border); overflow: hidden; }
+.sh-pin-bar { height: 100%; background: var(--sh-success); transform-origin: left center; transition: transform 300ms ease; }
+.sh-pin .sh-plan { max-height: 30vh; overflow-y: auto; }
+@media (prefers-reduced-motion: reduce) { .sh-pin-head > svg, .sh-pin-bar { transition: none; } }

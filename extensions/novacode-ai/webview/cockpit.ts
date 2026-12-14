@@ -5,11 +5,11 @@
 // The cockpit: owns the state (pure reducer), the three views and the header. The panel script
 // feeds it events; it renders at most once per animation frame.
 
-import { type CockpitEvent, type Phase, type WebviewToExtension, isCockpitEvent } from '../src/protocol/events.ts';
+import { type CockpitEvent, type Phase, type PlanStepPayload, type WebviewToExtension, isCockpitEvent } from '../src/protocol/events.ts';
 import { initialState, reduce, reduceAll, type Action, type MissionState } from '../src/state/reducer.ts';
 import { button, h, icon, replaceChildren } from './dom.ts';
 import { clock } from './format.ts';
-import { renderAnswer, renderEarlierTurns, renderMissionCard, renderRail, renderStatusLine, renderUserBubble, type EarlierTurn } from './flux.ts';
+import { renderAnswer, renderEarlierTurns, renderMissionCard, renderPinnedPlan, renderRail, renderStatusLine, renderUserBubble, type EarlierTurn } from './flux.ts';
 import { renderGraphView, type GraphViewState } from './graph-view.ts';
 import { renderReview } from './review.ts';
 import type { Ctx, FollowUp } from './context.ts';
@@ -56,6 +56,8 @@ export class Cockpit {
 	private answer: { text: string; element: HTMLElement } | undefined;
 	/** The exchanges before the current mission. Built once per update: its open sections survive the frames. */
 	private turns: { items: readonly EarlierTurn[]; element: HTMLElement | undefined } = { items: [], element: undefined };
+	/** The plan of the conversation: it outlives each mission, unlike the mission's own plan. */
+	private conversationPlan: PlanStepPayload[] = [];
 
 	constructor(headerRoot: HTMLElement, private readonly mainRoot: HTMLElement, private readonly host: CockpitHost) {
 		this.header = this.buildHeader();
@@ -100,6 +102,7 @@ export class Cockpit {
 		this.replaying.head = undefined;
 		this.followUps = [];
 		this.turns = { items: [], element: undefined };
+		this.conversationPlan = [];
 		this.view = 'flux';
 		this.stick = true;
 		this.syncTabs();
@@ -110,6 +113,13 @@ export class Cockpit {
 	setTurns(items: unknown): void {
 		const valid = Array.isArray(items) ? items.filter((item): item is EarlierTurn => typeof item?.prompt === 'string' && typeof item?.answer === 'string') : [];
 		this.turns = { items: valid, element: valid.length ? renderEarlierTurns(valid, (element, text) => this.renderInto(element, text)) : undefined };
+		this.schedule();
+	}
+
+	/** Untrusted input (postMessage): the conversation plan, as `{ step, status: pending | in_progress | completed }`. */
+	setPlan(steps: unknown): void {
+		const valid = Array.isArray(steps) ? steps.filter((item): item is { step: string; status: string } => typeof item?.step === 'string' && typeof item?.status === 'string') : [];
+		this.conversationPlan = valid.slice(0, 50).map((item, index) => ({ id: String(index), label: item.step.slice(0, 300), status: item.status === 'completed' ? 'done' : item.status === 'in_progress' ? 'doing' : 'todo' }));
 		this.schedule();
 	}
 
@@ -286,7 +296,7 @@ export class Cockpit {
 			this.fluxScroll = h('div', { class: 'sh-view sh-flux', on: { scroll: () => { const el = this.fluxScroll!; this.stick = el.scrollHeight - el.scrollTop - el.clientHeight < 48; } } });
 			replaceChildren(this.main, this.fluxScroll);
 		}
-		replaceChildren(this.fluxScroll, this.turns.element, renderMissionCard(ctx), renderUserBubble(ctx), renderRail(ctx), renderAnswer(ctx), renderStatusLine(ctx));
+		replaceChildren(this.fluxScroll, renderPinnedPlan(this.conversationPlan.length ? this.conversationPlan : this.state.plan, this.state.status === 'running', () => this.schedule()), this.turns.element, renderMissionCard(ctx), renderUserBubble(ctx), renderRail(ctx), renderAnswer(ctx), renderStatusLine(ctx));
 		if (this.stick && this.state.status === 'running') {
 			this.fluxScroll.scrollTop = this.fluxScroll.scrollHeight;
 		}

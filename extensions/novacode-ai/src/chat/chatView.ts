@@ -497,9 +497,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 				for (const [id, ask] of this.asks) {
 					this.post({ type: 'ask', id, questions: ask.questions });
 				}
-				if (this.missionEvents.length) {
-					this.postTurns();
-				}
+				this.postTurns();
 				this.sendContextInfo();
 				this.refreshTools();
 				this.sendSettings();
@@ -1377,6 +1375,9 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 	/** The exchanges before the current mission, shown above it in the cockpit. */
 	private postTurns(): void {
 		this.post({ type: 'turns', items: earlierTurns(this.history) });
+		if (this.plan?.length) {
+			this.post({ type: 'plan', steps: this.plan });
+		}
 	}
 
 	private emitCockpit(event: CockpitEvent): void {
@@ -1726,12 +1727,13 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 				if (decision?.kind === 'refuse') {
 					return decision.message;
 				}
-				const outcome = await this.agentTools.execute(parsed, token, instructionsSeen);
-				if (parsed.ok) {
-					rereads.record(parsed.name, outcome.ok);
+				const effective: ParsedCall = parsed.ok && decision?.args ? { ...parsed, args: decision.args } : parsed;
+				const outcome = await this.agentTools.execute(effective, token, instructionsSeen);
+				if (effective.ok) {
+					rereads.record(effective.name, outcome.ok, effective.args);
 				}
 				this.trace({ stage: 'tool', name: `${agent.name}:${parsed.ok ? parsed.name : 'invalide'}`, ok: outcome.ok, detail: outcome.label });
-				return outcome.result;
+				return decision?.kind === 'run' && decision.note ? `${decision.note}\n${outcome.result}` : outcome.result;
 			};
 			// Read-only calls run in parallel; calls needing approval run one at a time, in order.
 			const asks = (parsed: ParsedCall) => parsed.ok && requiresApproval(this.mode, parsed.name);
@@ -2084,8 +2086,10 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 				// Each round re-sends the whole conversation: old tool outputs are cut early so requests stay small
 				// (faster answers, fewer timeouts). The model already used them; it can re-run a call if needed.
 				if (totalChars(messages) > Math.min(budget, LEAN_ROUND_CHARS)) {
+					const before = messages;
 					messages = shrinkOlderToolMessages(messages, totalChars(messages) > budget ? 4 : 8);
-					explore.forgetReads();
+					// Only the reads whose output was just cut may be made again.
+					explore.forgetReads(new Set(messages.flatMap((message, i) => message !== before[i] && message.tool_call_id ? [message.tool_call_id] : [])));
 				}
 				if (this.guidance.length) {
 					const note: ChatMessage = { role: 'user', content: `Indication de l'utilisateur en cours de mission (à prendre en compte, la tâche continue) :\n${this.guidance.splice(0).join('\n')}` };
@@ -2197,7 +2201,14 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 				const repeats = parsedCalls.map(({ parsed }) => parsed.ok && parsed.name !== 'update_plan' ? loopGuard.record(parsed.name, parsed.args) : 0);
 				const looping = (i: number) => repeats[i] >= LOOP_THRESHOLD;
 				// Bounded exploration: past the budget (or for an identical re-read) the call is answered without running.
-				const decisions = parsedCalls.map(({ parsed }, i) => parsed.ok && !looping(i) ? explore.check(parsed.name, parsed.args) : undefined);
+				const decisions = parsedCalls.map(({ parsed, call }, i) => parsed.ok && !looping(i) ? explore.check(parsed.name, parsed.args, call.id) : undefined);
+				// A batched read keeps only the files not read yet: the call runs with those arguments.
+				parsedCalls.forEach((entry, i) => {
+					const decision = decisions[i];
+					if (entry.parsed.ok && decision?.kind === 'run' && decision.args) {
+						entry.parsed = { ...entry.parsed, args: decision.args };
+					}
+				});
 				const started = parsedCalls.map(({ parsed }, i): Promise<ToolOutcome> | undefined => looping(i)
 					? Promise.resolve({ ok: false, label: `Boucle détectée : appel répété ${repeats[i]} fois`, result: loopMessage(repeats[i]) })
 					: decisions[i]?.kind === 'refuse'
@@ -2206,7 +2217,9 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 						: parsed.ok && (requiresApproval(this.mode, parsed.name) || (parsed.name === 'task' && this.subAgentAsks(parsed.args.agent))) ? undefined : this.agentTools.execute(parsed, source.token));
 				const images: string[] = [];
 				for (let i = 0; i < parsedCalls.length; i++) {
-					const outcome = await (started[i] ?? this.agentTools.execute(parsedCalls[i].parsed, source.token));
+					const ran = await (started[i] ?? this.agentTools.execute(parsedCalls[i].parsed, source.token));
+					const decision = decisions[i];
+					const outcome = decision?.kind === 'run' && decision.note ? { ...ran, result: `${decision.note}\n${ran.result}` } : ran;
 					const parsedCall = parsedCalls[i].parsed;
 					if (parsedCall.ok && decisions[i]?.kind !== 'refuse') {
 						explore.record(parsedCall.name, outcome.ok, parsedCall.args);
