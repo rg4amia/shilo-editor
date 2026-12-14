@@ -277,7 +277,10 @@ html.sh-cockpit #cockpitMain[hidden], html.sh-cockpit #log[hidden] { display: no
 html.sh-cockpit #cockpitMain { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 
 /* notices and errors that stay visible while the cockpit hides the legacy log */
-#cockpitNotice { flex: none; max-height: 30vh; overflow-y: auto; margin: 0 var(--sh-gutter) 8px; }
+#cockpitNotice { position: relative; flex: none; max-height: min(30vh, 160px); overflow-y: auto; margin: 0 var(--sh-gutter) 8px; }
+#cockpitNotice .notice-close { position: absolute; top: 4px; right: 6px; }
+#cockpitNotice > .empty, #cockpitNotice > .msg { padding-right: 28px !important; }
+#cockpitNotice .compacted-body { max-height: 110px; }
 #cockpitNotice[hidden] { display: none; }
 #cockpitNotice .empty, #cockpitNotice .msg { margin: 0; padding: 8px 12px; border: 1px solid var(--sh-card-border); border-radius: 10px; background: var(--sh-surface); color: var(--sh-text-2); font-size: 12.5px; white-space: pre-wrap; }
 #cockpitNotice .msg.error { border-color: color-mix(in srgb, var(--sh-del) 45%, var(--sh-card-border)); color: var(--sh-text); display: flex; gap: 8px; }

@@ -8,6 +8,7 @@
 import * as vscode from 'vscode';
 import { AzureOpenAIError, ChatMessage, streamChat } from '../azureClient';
 import { deploymentChoices, readAzureConfig } from '../azureConfig';
+import { azureCredentials } from '../azureCredentials';
 
 /** Vendor id, also declared under `languageModelChatProviders` in package.json. */
 export const AZURE_VENDOR = 'shilo-azure';
@@ -50,7 +51,7 @@ export class AzureModelProvider implements vscode.LanguageModelChatProvider {
 	}
 
 	provideLanguageModelChatInformation(): SelectableModelInformation[] {
-		const result = readAzureConfig(process.env);
+		const result = readAzureConfig(azureCredentials.env());
 		const extra = vscode.workspace.getConfiguration('shilo').get<unknown>('deployments');
 		return deploymentChoices(result, extra).map((deployment, index) => ({
 			id: deployment,
@@ -69,7 +70,7 @@ export class AzureModelProvider implements vscode.LanguageModelChatProvider {
 	}
 
 	async provideLanguageModelChatResponse(model: vscode.LanguageModelChatInformation, messages: readonly vscode.LanguageModelChatRequestMessage[], _options: vscode.ProvideLanguageModelChatResponseOptions, progress: vscode.Progress<vscode.LanguageModelResponsePart>, token: vscode.CancellationToken): Promise<void> {
-		const result = readAzureConfig(process.env);
+		const result = readAzureConfig(azureCredentials.env());
 		if (!result.ok) {
 			throw new Error(result.issues.map(issue => issue.message).join('\n'));
 		}

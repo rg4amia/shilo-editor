@@ -6,6 +6,7 @@ import * as os from 'os';
 import * as vscode from 'vscode';
 import { AzureOpenAIError, streamChat } from './azureClient';
 import { describeAzureConfig, readAzureConfig } from './azureConfig';
+import { azureCredentials } from './azureCredentials';
 import { ProposedContentProvider } from './agent/agentTools';
 import { ShiloChatViewProvider } from './chat/chatView';
 import { registerParticipant } from './chat/participant';
@@ -29,6 +30,9 @@ export function activate(context: vscode.ExtensionContext): void {
 	const chat = new ShiloChatViewProvider(tools, workspaceIndex, vscode.Uri.joinPath(context.extensionUri, 'skills').fsPath, context.workspaceState, context.globalState, proposed, vscode.Uri.joinPath(context.globalStorageUri, 'browser').fsPath, context.secrets, vscode.Uri.joinPath(context.globalStorageUri, 'snapshots').fsPath);
 	chat.setExtensionUri(context.extensionUri);
 	const models = new AzureModelProvider();
+	chat.onAzureChanged = () => models.notifyChanged();
+	// Credentials typed in the settings panel (key in the OS keychain) override the environment once loaded.
+	void azureCredentials.load(context).then(() => chat.azureChanged(), error => output.appendLine(`Identifiants Azure enregistrés illisibles : ${error instanceof Error ? error.message : String(error)}`));
 	context.subscriptions.push(
 		vscode.workspace.onDidChangeWorkspaceFolders(migrateWorkspaceFolders),
 		models,
@@ -62,8 +66,8 @@ export function activate(context: vscode.ExtensionContext): void {
 		vscode.commands.registerCommand('shilo.installTools', async () => { await tools.ensureInstalled(() => chat.refreshTools()); await tools.ensureDocuments(vscode.Uri.joinPath(context.globalStorageUri, 'documents').fsPath, () => chat.refreshTools()); }),
 		vscode.commands.registerCommand('shilo.buildProjectGraph', () => buildProjectGraph(tools, output)),
 		vscode.commands.registerCommand('shilo.checkAzureConfig', async () => {
-			// The extension host's own environment is read here; the key is never displayed.
-			const result = readAzureConfig(process.env);
+			// Saved credentials, then the extension host's environment; the key is never displayed.
+			const result = readAzureConfig(azureCredentials.env());
 			const message = describeAzureConfig(result);
 			if (result.ok) {
 				await vscode.window.showInformationMessage(message);
@@ -72,7 +76,7 @@ export function activate(context: vscode.ExtensionContext): void {
 			}
 		}),
 		vscode.commands.registerCommand('shilo.testAzureConnection', async () => {
-			const result = readAzureConfig(process.env);
+			const result = readAzureConfig(azureCredentials.env());
 			if (!result.ok) {
 				await vscode.window.showWarningMessage(describeAzureConfig(result));
 				return;

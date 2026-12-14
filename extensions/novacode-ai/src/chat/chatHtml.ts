@@ -155,6 +155,9 @@ const STYLE = String.raw`
 	.msg.error .err-body { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: var(--shilo-space-2); overflow-wrap: break-word; }
 	body.vscode-high-contrast .msg.error, body.vscode-high-contrast-light .msg.error { border-color: var(--shilo-error); background: none; }
 	.empty { margin: 0 0 10px; opacity: 0.7; font-size: 0.9em; white-space: pre-wrap; }
+	.empty.compacted { white-space: normal; }
+	.empty.compacted summary { cursor: pointer; }
+	.compacted-body { margin-top: 6px; max-height: 240px; overflow-y: auto; white-space: pre-wrap; }
 	.card { margin: 0 0 var(--shilo-space-3) 18px; padding: var(--shilo-space-2) var(--shilo-space-3); border: 1px solid var(--shilo-border); border-radius: var(--shilo-radius-md); font-size: var(--shilo-font-size-sm); animation: rise var(--shilo-dur-base) var(--shilo-ease-out); }
 	.card .title { font-weight: 600; margin-bottom: 4px; }
 	.plan-head { display: flex; align-items: center; gap: var(--shilo-space-2); width: 100%; padding: 2px 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: var(--shilo-radius-sm); }
@@ -383,6 +386,25 @@ const STYLE = String.raw`
 	details.setting-details > summary::after { content: '›'; flex: none; color: var(--vscode-descriptionForeground); font-size: 1.2em; line-height: 1; transition: transform 0.1s; }
 	details.setting-details[open] > summary::after { transform: rotate(90deg); }
 	details.setting-details > summary:hover { background: var(--vscode-list-hoverBackground); }
+	.cred-form { display: flex; flex-direction: column; gap: 10px; padding: 4px 12px 12px; }
+	.cred-row { display: flex; gap: 10px; flex-wrap: wrap; }
+	.cred-row > .cred-field { flex: 1 1 140px; min-width: 0; }
+	.cred-field { display: flex; flex-direction: column; gap: 3px; }
+	.cred-field label { font-size: 0.88em; font-weight: 500; }
+	.cred-field input { box-sizing: border-box; width: 100%; padding: 4px 7px; border: 1px solid var(--vscode-input-border, var(--vscode-panel-border)); border-radius: 4px; background: var(--vscode-input-background); color: var(--vscode-input-foreground); font-family: var(--vscode-editor-font-family); font-size: 0.92em; }
+	.cred-field input:focus { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+	.cred-field input::placeholder { color: var(--vscode-input-placeholderForeground); }
+	.cred-field.invalid input { border-color: var(--vscode-inputValidation-errorBorder, var(--nova-warn)); }
+	.cred-key { display: flex; gap: 4px; }
+	.cred-key input { flex: 1; }
+	.cred-key .icon-btn[aria-pressed=true] { background: var(--vscode-toolbar-activeBackground, var(--vscode-toolbar-hoverBackground)); }
+	.cred-hint { font-size: 0.8em; color: var(--vscode-descriptionForeground); }
+	.cred-hint.ok { color: var(--nova-accent); } .cred-hint.bad { color: var(--nova-warn); }
+	.cred-actions { display: flex; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
+	#credResult { margin: 0; } #credResult:empty { display: none; }
+	#credResult.ok { color: var(--nova-accent); } #credResult.bad { color: var(--nova-warn); }
+	.cred-note { margin: 0; color: var(--vscode-descriptionForeground); font-size: 0.82em; line-height: 1.45; }
+	.cred-note code { padding: 0 3px; border-radius: 3px; background: var(--vscode-textCodeBlock-background); }
 	.var-list { padding: 2px 12px 10px; }
 	.var-row { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; font-family: var(--vscode-editor-font-family); font-size: 0.88em; }
 	.var-row span:first-child { overflow: hidden; text-overflow: ellipsis; }
@@ -502,15 +524,45 @@ const BODY = String.raw`
 				<details class="setting-details" id="varsBox">
 					<summary class="setting-row">
 						<div class="setting-main">
-							<div class="setting-title">Variables d'environnement</div>
-							<div class="setting-desc">Lues dans le processus Shilo. La clé n'est jamais affichée ni transmise à ce panneau.</div>
+							<div class="setting-title">Identifiants Azure</div>
+							<div class="setting-desc">Saisis ici ou lus dans les variables d'environnement. La clé est gardée dans le trousseau du système et n'est jamais réaffichée.</div>
 						</div>
 						<span class="pill" id="varsCount"></span>
 					</summary>
-					<div class="var-list">
-						<div id="vars" role="list"></div>
-						<p>Lancez Shilo avec <code>AZURE_OPENAI_API_KEY</code>, <code>AZURE_OPENAI_URL</code>, <code>AZURE_OPENAI_API_VERSION</code> et <code>AZURE_OPENAI_DEPLOYMENT</code> définies, puis cliquez sur « Revérifier ». D'autres déploiements peuvent être ajoutés au sélecteur avec le paramètre <code>shilo.deployments</code>.</p>
-					</div>
+					<form class="cred-form" id="credForm" autocomplete="off" novalidate>
+						<div class="cred-field" data-var="AZURE_OPENAI_URL">
+							<label for="credUrl">Point de terminaison</label>
+							<input id="credUrl" type="url" spellcheck="false" placeholder="ma-ressource.openai.azure.com">
+							<span class="cred-hint"></span>
+						</div>
+						<div class="cred-field" data-var="AZURE_OPENAI_API_KEY">
+							<label for="credKey">Clé API</label>
+							<div class="cred-key">
+								<input id="credKey" type="password" spellcheck="false" placeholder="Collez la clé de la ressource">
+								<button class="icon-btn" id="credKeyShow" type="button" title="Afficher la clé saisie" aria-label="Afficher la clé saisie" aria-pressed="false">👁</button>
+							</div>
+							<span class="cred-hint"></span>
+						</div>
+						<div class="cred-row">
+							<div class="cred-field" data-var="AZURE_OPENAI_DEPLOYMENT">
+								<label for="credDeployment">Déploiement</label>
+								<input id="credDeployment" type="text" spellcheck="false" placeholder="gpt-4o">
+								<span class="cred-hint"></span>
+							</div>
+							<div class="cred-field" data-var="AZURE_OPENAI_API_VERSION">
+								<label for="credVersion">Version d'API</label>
+								<input id="credVersion" type="text" spellcheck="false" placeholder="2024-12-01-preview" list="credVersions">
+								<datalist id="credVersions"><option value="2024-12-01-preview"><option value="2025-01-01-preview"><option value="2024-10-21"><option value="v1"></datalist>
+								<span class="cred-hint"></span>
+							</div>
+						</div>
+						<p class="setting-desc" id="credResult" aria-live="polite"></p>
+						<div class="cred-actions">
+							<button class="secondary" id="credClear" type="button" hidden>Effacer les identifiants</button>
+							<button class="primary" id="credSave" type="submit">Enregistrer</button>
+						</div>
+						<p class="cred-note">Un champ laissé vide utilise sa variable d'environnement (<code>AZURE_OPENAI_URL</code>, <code>AZURE_OPENAI_API_KEY</code>, <code>AZURE_OPENAI_DEPLOYMENT</code>, <code>AZURE_OPENAI_API_VERSION</code>). D'autres déploiements peuvent être ajoutés au sélecteur avec le paramètre <code>shilo.deployments</code>.</p>
+					</form>
 				</details>
 				<div class="setting-row actions">
 					<p class="setting-desc" id="testResult" aria-live="polite"></p>
@@ -579,7 +631,13 @@ const SCRIPT = String.raw`
 	/** Notices and errors stay visible during a mission: they move under the cockpit instead of the hidden log. */
 	function showInCockpitNotice(el) {
 		const box = $('cockpitNotice');
-		box.textContent = ''; box.appendChild(el); box.hidden = false;
+		box.textContent = ''; box.appendChild(el);
+		// Always closable, so that a notice never hides the mission for good.
+		const close = document.createElement('button');
+		close.type = 'button'; close.className = 'icon-btn notice-close'; close.textContent = '×';
+		close.title = 'Fermer'; close.setAttribute('aria-label', 'Fermer le message');
+		close.addEventListener('click', () => { box.hidden = true; box.textContent = ''; });
+		box.appendChild(close); box.hidden = false;
 	}
 	const cockpitHost = {
 		post: (message) => vscode.postMessage(message),
@@ -861,7 +919,7 @@ const SCRIPT = String.raw`
 	function clearTransientNotices() {
 		document.querySelectorAll('.empty.transient').forEach((el) => el.remove());
 		const box = $('cockpitNotice');
-		if (!box.hidden && !box.childElementCount) { box.hidden = true; }
+		if (!box.hidden && !box.querySelector('.empty, .msg')) { box.hidden = true; box.textContent = ''; }
 	}
 	// Autoscroll only while the reader is already at the bottom.
 	log.addEventListener('scroll', () => { stick = log.scrollHeight - log.scrollTop - log.clientHeight < 48; }, { passive: true });
@@ -1420,7 +1478,7 @@ const SCRIPT = String.raw`
 		const body = $('configBody'), top = body.getBoundingClientRect().top;
 		let currentId = navButtons[0].dataset.target;
 		for (const b of navButtons) { if ($(b.dataset.target).getBoundingClientRect().top - top <= 24) { currentId = b.dataset.target; } }
-		if (body.scrollTop + body.clientHeight >= body.scrollHeight - 2) { currentId = navButtons[navButtons.length - 1].dataset.target; }
+		if (body.scrollHeight > body.clientHeight + 2 && body.scrollTop > 0 && body.scrollTop + body.clientHeight >= body.scrollHeight - 2) { currentId = navButtons[navButtons.length - 1].dataset.target; }
 		markSection(currentId);
 	});
 	function setPill(el, text, kind) { el.textContent = text; el.className = 'pill' + (kind ? ' ' + kind : ''); }
@@ -1451,6 +1509,29 @@ const SCRIPT = String.raw`
 	$('memory').addEventListener('click', () => vscode.postMessage({ type: 'openMemory', value: 'instructions' }));
 	$('projectMemory').addEventListener('click', () => vscode.postMessage({ type: 'openMemory', value: 'memory' }));
 	$('recheck').addEventListener('click', () => vscode.postMessage({ type: 'checkConfig' }));
+	// ---------- Azure credentials form (the key is only ever sent from here, never received) ----------
+	const CRED_INPUTS = { AZURE_OPENAI_URL: 'credUrl', AZURE_OPENAI_API_KEY: 'credKey', AZURE_OPENAI_DEPLOYMENT: 'credDeployment', AZURE_OPENAI_API_VERSION: 'credVersion' };
+	function credResult(text, kind) { $('credResult').textContent = text; $('credResult').className = 'setting-desc' + (kind ? ' ' + kind : ''); }
+	function markInvalid(names) {
+		for (const field of $('credForm').querySelectorAll('.cred-field')) { field.classList.toggle('invalid', names.includes(field.dataset.var)); }
+	}
+	$('credForm').addEventListener('submit', (e) => {
+		e.preventDefault();
+		const fields = { url: $('credUrl').value.trim(), apiVersion: $('credVersion').value.trim(), deployment: $('credDeployment').value.trim() };
+		$('credSave').disabled = true; credResult('Enregistrement…', '');
+		vscode.postMessage({ type: 'saveAzure', fields, apiKey: $('credKey').value });
+	});
+	$('credForm').addEventListener('input', (e) => { const field = e.target.closest('.cred-field'); if (field) { field.classList.remove('invalid'); } });
+	$('credKeyShow').addEventListener('click', () => {
+		const shown = $('credKey').type === 'password';
+		$('credKey').type = shown ? 'text' : 'password';
+		$('credKeyShow').setAttribute('aria-pressed', String(shown));
+	});
+	$('credClear').addEventListener('click', () => {
+		$('credKey').value = ''; $('credKey').type = 'password'; $('credKeyShow').setAttribute('aria-pressed', 'false');
+		markInvalid([]); credResult('', '');
+		vscode.postMessage({ type: 'clearAzure' });
+	});
 	$('test').addEventListener('click', () => {
 		$('testResult').textContent = 'Test en cours…'; $('testResult').className = 'setting-desc';
 		$('test').disabled = true;
@@ -1804,8 +1885,13 @@ const SCRIPT = String.raw`
 				break;
 			case 'compacted': {
 				setBusy(false);
-				const el = notice('Conversation compactée. Résumé conservé :\n' + String(m.text));
-				el.classList.add('card');
+				// One line by default: the summary can be long and must not push the conversation or the cockpit away.
+				const el = notice('');
+				el.classList.add('card', 'compacted');
+				const box = document.createElement('details');
+				const head = document.createElement('summary'); head.textContent = 'Conversation compactée : les anciens échanges ont été résumés. Afficher le résumé';
+				const body = document.createElement('div'); body.className = 'compacted-body'; body.textContent = String(m.text);
+				box.append(head, body); el.appendChild(box);
 				break;
 			}
 			case 'error': {
@@ -1891,12 +1977,26 @@ const SCRIPT = String.raw`
 			}
 			case 'config': {
 				const vars = Array.isArray(m.vars) ? m.vars : [];
-				const body = $('vars'); body.textContent = '';
+				const form = m.form && typeof m.form === 'object' ? m.form : {};
+				// Fields the user is typing in are left alone; the key field is always emptied (it is never sent back).
+				const fill = (id, value) => { if (document.activeElement !== $(id)) { $(id).value = String(value || ''); } };
+				fill('credUrl', form.url); fill('credDeployment', form.deployment); fill('credVersion', form.apiVersion);
+				$('credKey').value = '';
+				$('credKey').placeholder = form.hasKey ? '•••••••• enregistrée (laisser vide pour la garder)' : 'Collez la clé de la ressource';
 				for (const v of vars) {
-					const row = document.createElement('div'); row.className = 'var-row'; row.setAttribute('role', 'listitem');
-					const a = document.createElement('span'); a.textContent = String(v.name);
-					const b = document.createElement('span'); b.textContent = String(v.status); b.className = v.ok ? 'ok' : 'bad';
-					row.append(a, b); body.appendChild(row);
+					const id = CRED_INPUTS[v.name]; if (!id) { continue; }
+					const hint = $(id).closest('.cred-field').querySelector('.cred-hint');
+					const from = v.source === 'saved' ? 'enregistrée ici' : v.source === 'env' ? 'variable d\'environnement ' + v.name : 'non renseignée';
+					hint.textContent = (v.ok ? '✓ ' : '⚠ ' + String(v.status) + ' · ') + from;
+					hint.className = 'cred-hint ' + (v.ok ? 'ok' : 'bad');
+				}
+				const savedAny = !!(form.url || form.deployment || form.apiVersion || form.hasKey);
+				$('credClear').hidden = !savedAny;
+				// Values coming from the environment are shown as placeholders, so the user sees what applies.
+				if (m.details) {
+					if (!form.url) { $('credUrl').placeholder = String(m.details.host); }
+					if (!form.deployment) { $('credDeployment').placeholder = String(m.details.deployment); }
+					if (!form.apiVersion) { $('credVersion').placeholder = String(m.details.apiVersion); }
 				}
 				const okCount = vars.filter((v) => v.ok).length, valid = !!m.details && okCount === vars.length;
 				setPill($('varsCount'), okCount + '/' + vars.length, valid ? 'ok' : 'bad');
@@ -1911,6 +2011,7 @@ const SCRIPT = String.raw`
 					$('azureDesc').className = 'setting-desc bad';
 					meta.hidden = true;
 					$('varsBox').open = true;
+					markInvalid(vars.filter((v) => !v.ok && v.status === 'invalide').map((v) => v.name));
 				}
 				$('test').disabled = !valid;
 				break;
@@ -1945,6 +2046,12 @@ const SCRIPT = String.raw`
 				}
 				break;
 			}
+			case 'azureSaved':
+				$('credSave').disabled = false;
+				credResult(String(m.text), m.ok === true ? 'ok' : 'bad');
+				markInvalid(Array.isArray(m.fields) ? m.fields : []);
+				if (m.ok === true) { $('credKey').value = ''; $('credKey').type = 'password'; $('credKeyShow').setAttribute('aria-pressed', 'false'); }
+				break;
 			case 'testResult':
 				$('testResult').textContent = String(m.text);
 				$('testResult').className = 'setting-desc ' + (m.ok === true ? 'ok' : 'bad');

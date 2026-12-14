@@ -21,6 +21,7 @@ import { Snapshots, snapshotGitDir } from '../agent/snapshots';
 import { AGENT_DIRS, EXPLORE_AGENT, SubAgent, subAgentNeedsApproval, subAgentSystemPrompt, subAgentTools, subAgentsSummary, toSubAgents } from '../agent/agentDefs';
 import { APPROVAL_REQUIRED, AskQuestion, formatAskAnswers, parseAskAnswers, parseAskQuestions, PLAN_REMINDER, PLAN_REMINDER_ROUNDS, PLAN_SYNC_PROMPT, ParsedCall, PermissionMode, PlanStep, isPermissionMode, planNeedsSync, settlePlan, parsePlanSteps, parseToolCall, requiresApproval, resolveInside, specProgress, toolsForMode } from '../agent/toolDefs';
 import { AZURE_ENV_VARS, AzureConfig, deploymentChoices, describeAzureConfig, isValidDeployment, readAzureConfig } from '../azureConfig';
+import { azureCredentials, cleanFields, mergeAzureEnv } from '../azureCredentials';
 import { isLocalUrl } from '../agent/screenshot';
 import { matchSkills, skillPreamble } from '../skills/skillRouter';
 import { MAX_SUGGESTED_SKILLS, SKILL_SUGGEST_PROMPT, mergeSkillSuggestions, parseSkillSuggestions, skillSuggestInput } from '../skills/skillSuggest';
@@ -368,7 +369,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 		if (typeof message !== 'object' || message === null) {
 			return;
 		}
-		const m = message as { type?: unknown; text?: unknown; useContext?: unknown; skills?: unknown; noSkills?: unknown; name?: unknown; dataUrl?: unknown; uris?: unknown; value?: unknown; path?: unknown; line?: unknown; id?: unknown; answers?: unknown };
+		const m = message as { type?: unknown; text?: unknown; useContext?: unknown; skills?: unknown; noSkills?: unknown; name?: unknown; dataUrl?: unknown; uris?: unknown; value?: unknown; path?: unknown; line?: unknown; id?: unknown; answers?: unknown; fields?: unknown; apiKey?: unknown };
 		switch (m.type) {
 			case 'pasteImage':
 				return this.addPastedImage(m.name, m.dataUrl);
@@ -514,6 +515,12 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 				return;
 			case 'testConnection':
 				return this.testConnection();
+			case 'saveAzure':
+				return this.saveAzure(m.fields, m.apiKey);
+			case 'clearAzure':
+				await azureCredentials.clear();
+				this.post({ type: 'azureSaved', ok: true, text: 'Identifiants effacés : les variables d\'environnement s\'appliquent de nouveau.', fields: [] });
+				return this.azureChanged();
 			case 'cancel':
 			case 'stop':
 				this.cancellation?.cancel();
@@ -787,7 +794,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 
 	/** Deployments offered in the model picker: the environment's default plus `shilo.deployments`. */
 	private deployments(): string[] {
-		return deploymentChoices(readAzureConfig(process.env), vscode.workspace.getConfiguration('shilo').get<unknown>('deployments'));
+		return deploymentChoices(readAzureConfig(azureCredentials.env()), vscode.workspace.getConfiguration('shilo').get<unknown>('deployments'));
 	}
 
 	private sendSettings(): void {
@@ -798,7 +805,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 
 	/** The validated Azure configuration with the deployment chosen in the panel. */
 	private azureConfig(): { ok: true; config: AzureConfig } | { ok: false; message: string } {
-		const result = readAzureConfig(process.env);
+		const result = readAzureConfig(azureCredentials.env());
 		if (!result.ok) {
 			return { ok: false, message: describeAzureConfig(result) };
 		}
@@ -1901,8 +1908,38 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 		return (Array.isArray(value) ? value.join(' · ') : typeof value === 'string' ? value : '').slice(0, 80);
 	}
 
+	/** Called when the Azure credentials change, to refresh the model picker of VS Code's chat. */
+	onAzureChanged: (() => void) | undefined;
+
+	/** Saved credentials changed (panel or activation): refreshes the settings, the deployments and the model picker. */
+	azureChanged(): void {
+		this.sendConfig();
+		this.sendSettings();
+		this.onAzureChanged?.();
+	}
+
+	/** Validates then saves the credentials typed in the panel. The key goes to the OS keychain and never comes back. */
+	private async saveAzure(fields: unknown, apiKey: unknown): Promise<void> {
+		const clean = cleanFields(fields);
+		const key = typeof apiKey === 'string' && apiKey.length < 1000 ? apiKey.trim() : '';
+		const check = readAzureConfig(mergeAzureEnv(process.env, clean, key || undefined));
+		const problems = check.ok ? [] : check.issues.filter(issue => issue.code === 'invalid');
+		if (problems.length) {
+			this.post({ type: 'azureSaved', ok: false, text: problems.map(issue => issue.message).join('\n'), fields: problems.map(issue => issue.variable) });
+			return;
+		}
+		try {
+			await azureCredentials.save(clean, key || undefined);
+		} catch (error) {
+			this.post({ type: 'azureSaved', ok: false, text: error instanceof Error ? error.message : 'Enregistrement impossible.', fields: [] });
+			return;
+		}
+		this.post({ type: 'azureSaved', ok: true, text: key ? 'Enregistré. La clé est stockée dans le trousseau du système.' : 'Enregistré.', fields: [] });
+		this.azureChanged();
+	}
+
 	private sendConfig(): void {
-		const result = readAzureConfig(process.env);
+		const result = readAzureConfig(azureCredentials.env());
 		const problems = new Map<string, string>();
 		if (!result.ok) {
 			for (const issue of result.issues) {
@@ -1912,14 +1949,18 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 		const vars = AZURE_ENV_VARS.map(name => ({ name, ok: !problems.has(name), status: problems.get(name) ?? 'définie' }));
 		// Only names, statuses and the non-secret parts already shown in the summary cross the boundary: never the key.
 		const details = result.ok ? { host: result.config.endpoint.host, deployment: result.config.deployment, apiVersion: result.config.apiVersion } : undefined;
-		this.post({ type: 'config', vars, summary: describeAzureConfig(result), details });
+		const sources = azureCredentials.sources();
+		// Never the key itself: only whether one is saved. The other fields are not secret.
+		const saved = azureCredentials.savedFields();
+		const form = { url: saved.url ?? '', apiVersion: saved.apiVersion ?? '', deployment: saved.deployment ?? '', hasKey: azureCredentials.hasSavedKey() };
+		this.post({ type: 'config', vars: vars.map(v => ({ ...v, source: sources[v.name] })), summary: describeAzureConfig(result), details, form });
 		this.refreshTools();
 	}
 
 	private async testConnection(): Promise<void> {
-		const result = readAzureConfig(process.env);
+		const result = readAzureConfig(azureCredentials.env());
 		if (!result.ok) {
-			this.post({ type: 'testResult', ok: false, text: 'Configuration incomplète : corrigez les variables d\'environnement.' });
+			this.post({ type: 'testResult', ok: false, text: 'Configuration incomplète : renseignez les identifiants ci-dessus.' });
 			return;
 		}
 		const source = new vscode.CancellationTokenSource();
