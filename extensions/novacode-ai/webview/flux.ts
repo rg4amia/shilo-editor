@@ -9,7 +9,7 @@ import { type FileDiff, type Repair, type ToolRecord, changedFiles, diffStats, i
 import { basename, isPackageRef } from '../src/state/graph.ts';
 import { button, h, icon, replaceChildren } from './dom.ts';
 import { clock, duration, plural, tokens } from './format.ts';
-import { rise, type Ctx } from './context.ts';
+import { rise, type Ctx, type FollowUp } from './context.ts';
 
 const PHASE_LABEL: Record<Phase, string> = { explore: 'Explorer', plan: 'Plan', edit: 'Modifier', verify: 'Vérifier' };
 const MAX_PILLS = 24;
@@ -372,6 +372,16 @@ export function renderDiffCard(ctx: Ctx, diff: FileDiff): HTMLElement {
 }
 
 /** The agent's final answer in full (report, plan, questions): what the conversation view would show. */
+/** The next tasks proposed after a finished mission: one click sends the full prompt. */
+export function renderNextTasks(ctx: Ctx, followUps: readonly FollowUp[]): HTMLElement | undefined {
+	if (ctx.state.status === 'running' || !followUps.length) {
+		return undefined;
+	}
+	return h('section', { class: 'sh-followups sh-next', attrs: { 'aria-label': 'Tâches proposées' } },
+		h('div', { class: 'sh-label', text: 'PROCHAINE TÂCHE ?' }),
+		h('div', { class: 'sh-chips' }, ...followUps.map(item => button({ class: 'sh-chip sh-chip-button', text: item.label, attrs: { title: item.prompt }, onClick: () => ctx.sendText(item.prompt) }))));
+}
+
 export function renderAnswer(ctx: Ctx): HTMLElement | undefined {
 	const { state } = ctx;
 	const text = state.status !== 'running' ? state.finish?.summary : undefined;

@@ -22,14 +22,16 @@ const ANSWER_CHARS = 4000;
 
 export const FOLLOW_UPS_PROMPT = [
 	'Tu proposes les prochaines actions utiles à l\'utilisateur d\'un agent de programmation, juste après une réponse.',
-	`Donne 2 à ${MAX_FOLLOW_UPS} actions concrètes, différentes, qui prolongent directement CETTE réponse (par exemple : appliquer un correctif évoqué, annuler ou nettoyer un effet de bord, ajouter ou lancer des tests, vérifier un point resté incertain, étudier une alternative). Pas d'action générique ni déjà faite.`,
+	`Donne 2 à ${MAX_FOLLOW_UPS} tâches concrètes, différentes, qui prolongent directement CETTE réponse (par exemple : la prochaine étape du plan, appliquer un correctif évoqué, exécuter un plan proposé, annuler ou nettoyer un effet de bord, ajouter ou lancer des tests, vérifier un point resté incertain ou « non vérifié »). Pas d'action générique ni déjà faite.`,
+	'S\'il reste des étapes au plan, la première tâche est la prochaine étape à faire.',
 	'Réponds UNIQUEMENT par un tableau JSON : [{"label":"2 à 4 mots","prompt":"message complet, autonome, rédigé comme l\'utilisateur le dirait à l\'agent"}].',
 	'Même langue que l\'utilisateur. Si aucune suite utile n\'existe (simple salutation, question fermée), réponds [].',
 ].join(' ');
 
 /** User message handed to the model that proposes follow-ups. */
-export function followUpsInput(question: string, answer: string): string {
-	return `Demande de l'utilisateur :\n${question.slice(0, QUESTION_CHARS)}\n\nRéponse de l'agent :\n${answer.slice(-ANSWER_CHARS)}`;
+export function followUpsInput(question: string, answer: string, remainingSteps: readonly string[] = []): string {
+	const plan = remainingSteps.length ? `\n\nÉtapes du plan restant à faire :\n${remainingSteps.slice(0, 8).map(step => `- ${step}`).join('\n')}` : '';
+	return `Demande de l'utilisateur :\n${question.slice(0, QUESTION_CHARS)}\n\nRéponse de l'agent :\n${answer.slice(-ANSWER_CHARS)}${plan}`;
 }
 
 /** Valid follow-ups of a model reply (JSON array, possibly fenced), deduplicated and bounded. Empty on any problem. */

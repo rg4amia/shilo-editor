@@ -283,6 +283,13 @@ export function renderDiffCard(ctx, diff) {
     return h('article', { class: `sh-card sh-diff${rise(ctx, `diff-${diff.path}`)}` }, h('header', { class: 'sh-diff-head' }, icon('file', 15), h('span', { class: 'sh-mono sh-diff-name', text: basename(diff.path), attrs: { title: diff.path } }), h('span', { class: 'sh-add sh-mono', text: `+${stats.added}` }), h('span', { class: 'sh-del sh-mono', text: `−${stats.removed}` }), h('span', { class: 'sh-spacer' }), button({ class: 'sh-link', label: `Ouvrir le diff de ${basename(diff.path)}`, text: 'Ouvrir', onClick: () => ctx.post({ type: 'openDiff', path: diff.path }) })), code, streaming && h('div', { class: 'sh-shimmer-bar', attrs: { 'aria-hidden': 'true' } }));
 }
 /** The agent's final answer in full (report, plan, questions): what the conversation view would show. */
+/** The next tasks proposed after a finished mission: one click sends the full prompt. */
+export function renderNextTasks(ctx, followUps) {
+    if (ctx.state.status === 'running' || !followUps.length) {
+        return undefined;
+    }
+    return h('section', { class: 'sh-followups sh-next', attrs: { 'aria-label': 'Tâches proposées' } }, h('div', { class: 'sh-label', text: 'PROCHAINE TÂCHE ?' }), h('div', { class: 'sh-chips' }, ...followUps.map(item => button({ class: 'sh-chip sh-chip-button', text: item.label, attrs: { title: item.prompt }, onClick: () => ctx.sendText(item.prompt) }))));
+}
 export function renderAnswer(ctx) {
     const { state } = ctx;
     const text = state.status !== 'running' ? state.finish?.summary : undefined;

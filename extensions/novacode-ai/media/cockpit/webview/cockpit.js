@@ -7,7 +7,7 @@ import { isCockpitEvent } from "../src/protocol/events.js";
 import { initialState, reduce, reduceAll } from "../src/state/reducer.js";
 import { button, h, icon, replaceChildren } from "./dom.js";
 import { clock } from "./format.js";
-import { renderAnswer, renderEarlierTurns, renderMissionCard, renderPinnedPlan, renderRail, renderStatusLine, renderUserBubble } from "./flux.js";
+import { renderAnswer, renderEarlierTurns, renderMissionCard, renderNextTasks, renderPinnedPlan, renderRail, renderStatusLine, renderUserBubble } from "./flux.js";
 import { renderGraphView } from "./graph-view.js";
 import { renderReview } from "./review.js";
 const VIEWS = [{ id: 'flux', label: 'Flux' }, { id: 'graph', label: 'Graphe' }, { id: 'review', label: 'Revue' }];
@@ -256,7 +256,7 @@ export class Cockpit {
             this.fluxScroll = h('div', { class: 'sh-view sh-flux', on: { scroll: () => { const el = this.fluxScroll; this.stick = el.scrollHeight - el.scrollTop - el.clientHeight < 48; } } });
             replaceChildren(this.main, this.fluxScroll);
         }
-        replaceChildren(this.fluxScroll, renderPinnedPlan(this.conversationPlan.length ? this.conversationPlan : this.state.plan, this.state.status === 'running', () => this.schedule(), text => this.host.sendText(text)), this.turns.element, renderMissionCard(ctx), renderUserBubble(ctx), renderRail(ctx), renderAnswer(ctx), renderStatusLine(ctx));
+        replaceChildren(this.fluxScroll, renderPinnedPlan(this.conversationPlan.length ? this.conversationPlan : this.state.plan, this.state.status === 'running', () => this.schedule(), text => this.host.sendText(text)), this.turns.element, renderMissionCard(ctx), renderUserBubble(ctx), renderRail(ctx), renderAnswer(ctx), renderNextTasks(ctx, this.followUps), renderStatusLine(ctx));
         if (this.stick && this.state.status === 'running') {
             this.fluxScroll.scrollTop = this.fluxScroll.scrollHeight;
         }

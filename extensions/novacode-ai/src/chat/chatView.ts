@@ -1544,14 +1544,14 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 	 * Best effort: any failure, cancellation or newer turn silently shows nothing.
 	 */
 	private async suggestFollowUps(config: AzureConfig, question: ChatMessage, answer: string, token: vscode.CancellationToken): Promise<void> {
-		if (this.mode === 'plan' || this.mode === 'spec' || !answer.trim() || typeof question.content !== 'string' || !vscode.workspace.getConfiguration('shilo').get<boolean>('followUps', true)) {
+		if (!answer.trim() || typeof question.content !== 'string' || !vscode.workspace.getConfiguration('shilo').get<boolean>('followUps', true)) {
 			return;
 		}
 		const sessionId = this.sessionId;
 		const turnCount = this.history.length;
 		try {
 			let reply = '';
-			for await (const part of streamChat(config, [{ role: 'system', content: FOLLOW_UPS_PROMPT }, { role: 'user', content: followUpsInput(question.content, answer) }], { token, idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS })) {
+			for await (const part of streamChat(config, [{ role: 'system', content: FOLLOW_UPS_PROMPT }, { role: 'user', content: followUpsInput(question.content, answer, this.plan?.filter(step => step.status !== 'completed').map(step => step.step)) }], { token, idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS })) {
 				reply += part;
 			}
 			if (this.cancellation || sessionId !== this.sessionId || turnCount !== this.history.length) {

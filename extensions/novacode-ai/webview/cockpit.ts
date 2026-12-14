@@ -9,7 +9,7 @@ import { type CockpitEvent, type Phase, type PlanStepPayload, type WebviewToExte
 import { initialState, reduce, reduceAll, type Action, type MissionState } from '../src/state/reducer.ts';
 import { button, h, icon, replaceChildren } from './dom.ts';
 import { clock } from './format.ts';
-import { renderAnswer, renderEarlierTurns, renderMissionCard, renderPinnedPlan, renderRail, renderStatusLine, renderUserBubble, type EarlierTurn } from './flux.ts';
+import { renderAnswer, renderEarlierTurns, renderMissionCard, renderNextTasks, renderPinnedPlan, renderRail, renderStatusLine, renderUserBubble, type EarlierTurn } from './flux.ts';
 import { renderGraphView, type GraphViewState } from './graph-view.ts';
 import { renderReview } from './review.ts';
 import type { Ctx, FollowUp } from './context.ts';
@@ -296,7 +296,7 @@ export class Cockpit {
 			this.fluxScroll = h('div', { class: 'sh-view sh-flux', on: { scroll: () => { const el = this.fluxScroll!; this.stick = el.scrollHeight - el.scrollTop - el.clientHeight < 48; } } });
 			replaceChildren(this.main, this.fluxScroll);
 		}
-		replaceChildren(this.fluxScroll, renderPinnedPlan(this.conversationPlan.length ? this.conversationPlan : this.state.plan, this.state.status === 'running', () => this.schedule(), text => this.host.sendText(text)), this.turns.element, renderMissionCard(ctx), renderUserBubble(ctx), renderRail(ctx), renderAnswer(ctx), renderStatusLine(ctx));
+		replaceChildren(this.fluxScroll, renderPinnedPlan(this.conversationPlan.length ? this.conversationPlan : this.state.plan, this.state.status === 'running', () => this.schedule(), text => this.host.sendText(text)), this.turns.element, renderMissionCard(ctx), renderUserBubble(ctx), renderRail(ctx), renderAnswer(ctx), renderNextTasks(ctx, this.followUps), renderStatusLine(ctx));
 		if (this.stick && this.state.status === 'running') {
 			this.fluxScroll.scrollTop = this.fluxScroll.scrollHeight;
 		}

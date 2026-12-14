@@ -389,3 +389,4 @@ html.sh-cockpit .send-slot { margin-left: 4px; }
 .sh-pin-continue:hover { background: var(--vscode-button-hoverBackground); }
 .sh-pin-continue:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
 .sh-pin-next { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--sh-text-3); font-size: 12px; }
+.sh-next { margin-top: 4px; }
