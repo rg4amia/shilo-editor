@@ -4,7 +4,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PERMISSION_MODES, countOccurrences, planNeedsSync, settlePlan, isSpecDocument, isToolAllowed, specProgress, parseToolCall, requiresApproval, resolveInside, toolsForMode, withLineNumbers } from '../agent/toolDefs.ts';
+import { PERMISSION_MODES, countOccurrences, planNeedsSync, settlePlan, isSpecDocument, isToolAllowed, namedFolders, specProgress, parseToolCall, requiresApproval, resolveInFolders, resolveInside, toolsForMode, withLineNumbers } from '../agent/toolDefs.ts';
 
 test('paths cannot escape the project root', () => {
 	assert.deepStrictEqual(
@@ -93,4 +93,17 @@ test('the plan must be synced before the turn ends, and is never left in progres
 		none: false,
 		settled: ['completed', 'pending', 'pending'],
 	});
+});
+
+test('absolute folders named by the user become read-only candidates, never system or secret folders', () => {
+	const text = 'le backend est dans /Applications/MAMP/htdocs/e-aej, à explorer. Voir aussi ~/projets/api. Pas /etc/passwd ni / ni ~/.ssh/id_rsa ni /Users/moi ni « /tmp ».';
+	assert.deepStrictEqual(namedFolders(text, '/Users/moi'), ['/Applications/MAMP/htdocs/e-aej', '/Users/moi/projets/api']);
+});
+
+test('extra read folders only resolve absolute paths inside them', () => {
+	const folders = ['/Applications/MAMP/htdocs/e-aej'];
+	assert.deepStrictEqual(
+		['/Applications/MAMP/htdocs/e-aej/routes/api.php', '/Applications/MAMP/htdocs/e-aej/../other/x', 'routes/api.php', '/Applications/MAMP/htdocs/e-aej-copy/a'].map(p => resolveInFolders(folders, p)),
+		['/Applications/MAMP/htdocs/e-aej/routes/api.php', undefined, undefined, undefined],
+	);
 });

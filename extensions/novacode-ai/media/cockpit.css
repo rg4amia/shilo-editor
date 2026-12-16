@@ -399,3 +399,37 @@ html.sh-cockpit .send-slot { margin-left: 4px; }
 .sh-phase.is-skipped .sh-phase-title { color: var(--sh-text-3); }
 .sh-phasebar-seg.is-skipped { background: var(--sh-text-3); opacity: 0.5; }
 .sh-phase-name.is-skipped { color: var(--sh-text-3); }
+
+/* ---------- transcript (outside the Plan mode): a terminal agent's linear log ---------- */
+.sh-flux.is-transcript { gap: var(--sh-space-3); }
+.sh-flux.is-transcript .sh-user { align-self: stretch; max-width: none; border-radius: 12px; }
+.sh-tx { position: relative; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.sh-tx-older { padding-left: 20px; }
+.sh-tx-item { position: relative; display: grid; grid-template-columns: 12px 1fr; column-gap: 8px; min-width: 0; }
+.sh-tx-dot { width: 7px; height: 7px; margin-top: 7px; border-radius: 50%; background: var(--sh-text-3); }
+.sh-tx-item.is-ok .sh-tx-dot { background: var(--sh-success); }
+.sh-tx-item.is-repaired .sh-tx-dot { background: var(--sh-warn); }
+.sh-tx-item.is-repaired .sh-tx-out { color: var(--sh-warn); }
+.sh-tx-item.is-failed .sh-tx-dot { background: var(--sh-del); }
+.sh-tx-item.is-running .sh-tx-dot { background: var(--sh-accent); animation: sh-tx-pulse 1.2s ease-in-out infinite; }
+.sh-tx-item.is-answer .sh-tx-dot { background: var(--sh-text-strong); }
+@keyframes sh-tx-pulse { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .sh-tx-item.is-running .sh-tx-dot { animation: none; } }
+.sh-tx-body { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.sh-tx-text { margin: 0; line-height: 1.5; color: var(--sh-text-strong); overflow-wrap: anywhere; }
+.sh-tx-head { display: flex; align-items: baseline; gap: 8px; min-width: 0; line-height: 1.5; }
+.sh-tx-name { flex: none; font-weight: 600; color: var(--sh-text-strong); }
+.sh-tx-arg, .sh-tx-link { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--sh-text-2); }
+.sh-tx-link { border: 0; background: none; padding: 0; cursor: pointer; text-align: left; text-decoration: underline; text-decoration-color: transparent; }
+.sh-tx-link:hover { color: var(--sh-text-strong); text-decoration-color: currentColor; }
+.sh-tx-cmd { display: block; padding: 8px 10px; border: 1px solid var(--sh-border); border-radius: 8px; background: var(--sh-surface); font-size: 12px; line-height: 1.5; color: var(--sh-text-strong); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 7.5em; overflow-y: auto; }
+.sh-tx-out { display: flex; gap: 6px; min-width: 0; font-size: 12px; color: var(--sh-text-3); }
+.sh-tx-corner { flex: none; }
+.sh-tx-out-text { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.sh-tx-item.is-failed .sh-tx-out { color: var(--sh-del); }
+.sh-tx-item.is-running .sh-tx-out { color: var(--sh-accent); }
+.sh-tx-item.is-answer .sh-answer-body { margin: 0; padding: 0; max-width: none; overflow-wrap: anywhere; line-height: 1.55; }
+.sh-tx-item.is-answer .sh-answer-body::before { content: none; }
+.sh-tx-item.is-answer .sh-answer-body > :first-child { margin-top: 0; }
+.sh-flux.is-transcript .sh-status { background: none; padding: 4px 0; }
+.sh-flux.is-transcript .sh-status.is-live .sh-status-text { color: var(--sh-accent); }

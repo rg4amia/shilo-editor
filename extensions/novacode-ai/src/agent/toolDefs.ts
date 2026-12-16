@@ -87,7 +87,7 @@ const fn = (name: AgentToolName, description: string, properties: Record<string,
 });
 
 export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
-	fn('create_document', 'Crée un vrai fichier Word (.docx), PDF (.pdf) ou Excel (.xlsx) selon l\'extension du chemin. Pour docx et pdf, content est du markdown (titres #, **gras**, `code`, listes, tableaux |, blocs de code). Pour xlsx, content est du JSON {"sheets":[{"name":"Feuille1","rows":[["Nom","Note"],["Ana",15],["Moyenne","=AVERAGE(B2:B2)"]]}]} ; les textes commençant par = sont des formules. Demande l\'accord de l\'utilisateur.', {
+	fn('create_document', 'Crée un vrai fichier Word (.docx), PDF (.pdf) ou Excel (.xlsx) selon l\'extension du chemin. Pour docx et pdf, content est du markdown : un seul « # Titre » (page de titre, la ligne suivante devient le sous-titre) puis des sections ##/###, **gras**, *italique*, `code`, [liens](https://…), listes (imbriquées par 2 espaces ; « Libellé : texte » met le libellé en gras), tableaux | (en-tête coloré ; <br> pour aller à la ligne dans une cellule), encadrés > (points d\'attention), blocs de code, <!-- toc --> pour un sommaire Word, <!-- pagebreak --> pour un saut de page. Pour xlsx, content est du JSON {"sheets":[{"name":"Feuille1","rows":[["Nom","Note"],["Ana",15],["Moyenne","=AVERAGE(B2:B2)"]]}]} ; les textes commençant par = sont des formules. Demande l\'accord de l\'utilisateur.', {
 		path: { type: 'string', description: 'Chemin relatif se terminant par .docx, .pdf ou .xlsx.' },
 		content: { type: 'string' },
 	}, ['path', 'content']),
@@ -367,6 +367,48 @@ export function resolveInside(root: string, requested: string): string | undefin
 	const resolved = path.resolve(root, requested);
 	const relative = path.relative(root, resolved);
 	return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative)) ? resolved : undefined;
+}
+
+/** Folders never opened to reading even when named: the whole disk, system folders, the home folder itself. */
+const UNREADABLE_FOLDERS = /^\/(?:$|etc|private|var|usr|bin|sbin|System|Library|Volumes|dev|opt|cores)(?:\/|$)|(?:^|\/)\.(?:ssh|gnupg|aws|kube|docker|config)(?:\/|$)/;
+
+/**
+ * Absolute paths written by the user in a message (`/Applications/MAMP/htdocs/e-aej`, `~/projets/api`),
+ * candidates for read-only access outside the project. Trailing punctuation is dropped; `home`
+ * expands `~`. System folders, the home folder itself and dot-config folders are excluded.
+ */
+export function namedFolders(text: string, home: string): string[] {
+	const found = new Set<string>();
+	for (const match of text.matchAll(/(?<=^|[\s"'`(«:=])(?<raw>~?\/[^\s"'`()<>«»,;]+)/g)) {
+		let raw = match.groups!.raw.replace(/[.:!?]+$/, '');
+		if (raw.startsWith('~/')) {
+			raw = path.join(home, raw.slice(2));
+		} else if (raw.startsWith('~')) {
+			continue;
+		}
+		const resolved = path.resolve(raw);
+		const tooBroad = resolved.split('/').filter(Boolean).length < 2 || resolved === path.resolve(home);
+		const insideHome = resolved.startsWith(`${home}/`);
+		if (raw.includes('\0') || tooBroad || (!insideHome && UNREADABLE_FOLDERS.test(resolved)) || (insideHome && UNREADABLE_FOLDERS.test(`/${path.relative(home, resolved)}`))) {
+			continue;
+		}
+		found.add(resolved);
+	}
+	return [...found];
+}
+
+/** `requested` (absolute) when it lies inside one of the extra read-only `folders`, else undefined. */
+export function resolveInFolders(folders: Iterable<string>, requested: string): string | undefined {
+	if (!path.isAbsolute(requested)) {
+		return undefined;
+	}
+	for (const folder of folders) {
+		const inside = resolveInside(folder, requested);
+		if (inside) {
+			return inside;
+		}
+	}
+	return undefined;
 }
 
 /** Edit distance between two strings (insertions, deletions, substitutions). */

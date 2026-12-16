@@ -26,7 +26,7 @@ import { describeSteps, parseBrowserSteps } from './browserSteps';
 import { buildDbCommand, connectionFromEnv, describeConnection, parseEnv, readOnlyViolation } from './dbQuery';
 import { findBrowser, isLocalUrl, loginArgs, screenshotArgs } from './screenshot';
 import { isReadOnlyCommand } from './exploreBudget';
-import { AgentToolName, BATCH_ARGS, MAX_BATCH, SPEC_DIR, isSpecDocument, MAX_READ_CHARS, documentExtension, MAX_OUTPUT_CHARS, ParsedCall, PermissionMode, isToolAllowed, requiresApproval, resolveInside, similarNames, truncateOutput, withLineNumbers } from './toolDefs';
+import { AgentToolName, BATCH_ARGS, MAX_BATCH, SPEC_DIR, isSpecDocument, MAX_READ_CHARS, documentExtension, MAX_OUTPUT_CHARS, ParsedCall, PermissionMode, isToolAllowed, namedFolders, requiresApproval, resolveInFolders, resolveInside, similarNames, truncateOutput, withLineNumbers } from './toolDefs';
 
 
 /** Longest a command may run (tests, builds); past it, it is stopped. */
@@ -63,6 +63,28 @@ interface Preview {
 	readonly proposed: string;
 }
 
+/** Tools that ask the user before running. */
+export type ApprovalTool = 'edit_file' | 'write_file' | 'create_document' | 'run_command' | 'browser';
+
+/** What the chat panel shows in its approval screen. */
+export interface ApprovalRequest {
+	readonly tool: ApprovalTool;
+	readonly title: string;
+	readonly detail: string;
+	/** Label of the "allow for the session" choice; absent: no such choice. */
+	readonly rememberLabel?: string;
+	/** Whether a side-by-side diff of the change can be opened. */
+	readonly hasDiff: boolean;
+}
+
+export type ApprovalChoice = 'allow' | 'always' | 'deny';
+
+/**
+ * Asks the user in the chat panel. Resolves undefined when the panel cannot show the request
+ * (closed, not loaded): the runner then falls back to the editor's modal dialog.
+ */
+export type ApprovalPrompt = (request: ApprovalRequest, openDiff?: () => Promise<void>) => Promise<ApprovalChoice | undefined>;
+
 const MAX_SKILLS = 80;
 const SECRET_PATTERN = /(api[_-]?key|secret|password|mot de passe|token)\s*[:=]\s*\S{6,}|sk-[A-Za-z0-9]{10,}|-----BEGIN/i;
 
@@ -73,12 +95,16 @@ const SEARCH_EXCLUDES = ['node_modules', '.git', 'vendor', 'dist', 'out', 'build
 
 export class AgentToolRunner {
 	private sessionApproved = new Set<string>();
+	/** Approval screen of the chat panel (set by the view); without it, the modal dialog is used. */
+	private approvalPrompt: ApprovalPrompt | undefined;
 	/** Command patterns allowed for the session (`npm test *`), never a whole tool: see `runCommand`. */
 	private sessionCommandPatterns = new Set<string>();
 	/** Subfolder instruction files already given to the main agent in this conversation. */
 	private folderInstructionsSeen = new Set<string>();
 	/** Content of each file before the first change of the current turn (undefined: did not exist). */
 	private checkpoint = new Map<string, Buffer | undefined>();
+	/** Folders outside the project named by the user in this conversation: readable, never writable. */
+	private readonly readFolders = new Set<string>();
 
 	private skills: SkillMetadata[] = [];
 
@@ -177,11 +203,37 @@ export class AgentToolRunner {
 		}
 	}
 
+	/** Shows the approvals in the chat panel instead of a modal dialog. */
+	setApprovalPrompt(prompt: ApprovalPrompt | undefined): void {
+		this.approvalPrompt = prompt;
+	}
+
 	/** Forgets the "allow for the session" choices (new conversation). */
 	resetApprovals(): void {
 		this.sessionApproved.clear();
 		this.sessionCommandPatterns.clear();
+		this.readFolders.clear();
 		this.forgetFolderInstructions();
+	}
+
+	/**
+	 * Opens to reading (read_file, list_dir, search, read_document) the existing folders outside the
+	 * project that the user named by absolute path in `text`, and the other folders of the workspace.
+	 * Returns every folder readable this way, for the system prompt.
+	 */
+	async grantReadFolders(text: string): Promise<string[]> {
+		const root = this.root();
+		const others = (vscode.workspace.workspaceFolders ?? []).slice(1).map(folder => folder.uri.fsPath);
+		for (const candidate of [...namedFolders(text, os.homedir()), ...others]) {
+			if (this.readFolders.has(candidate) || (root && resolveInside(root, candidate))) {
+				continue;
+			}
+			const stat = await fs.promises.stat(candidate).catch(() => undefined);
+			if (stat?.isDirectory()) {
+				this.readFolders.add(candidate);
+			}
+		}
+		return [...this.readFolders];
 	}
 
 	/** One line per available skill, for the system prompt (metadata only). */
@@ -194,10 +246,10 @@ export class AgentToolRunner {
 	}
 
 	/** Real path of an existing target, or of its nearest existing parent, must stay inside the root. */
-	private async safePath(root: string, requested: string): Promise<string | undefined> {
+	private async safePath(root: string, requested: string, read = false): Promise<string | undefined> {
 		const resolved = resolveInside(root, requested);
 		if (!resolved) {
-			return undefined;
+			return read ? this.readablePath(requested) : undefined;
 		}
 		try {
 			let probe = resolved;
@@ -211,16 +263,34 @@ export class AgentToolRunner {
 		}
 	}
 
+	/** Absolute path inside a folder opened to reading by `grantReadFolders` (symlinks must stay inside it). */
+	private async readablePath(requested: string): Promise<string | undefined> {
+		const resolved = resolveInFolders(this.readFolders, requested);
+		if (!resolved) {
+			return undefined;
+		}
+		const real = await fs.promises.realpath(resolved).catch(() => undefined);
+		const realFolders = await Promise.all([...this.readFolders].map(folder => fs.promises.realpath(folder).catch(() => folder)));
+		return !real || resolveInFolders(realFolders, real) ? resolved : undefined;
+	}
+
 	/**
-	 * Asks the user. `remember` replaces the default "allow the tool for the session" choice;
-	 * null offers no such choice.
+	 * Asks the user, in the approval screen of the chat panel (modal dialog when the panel is unavailable).
+	 * `remember` replaces the default "allow the tool for the session" choice; null offers no such choice.
 	 */
-	private async approve(tool: 'edit_file' | 'write_file' | 'create_document' | 'run_command' | 'browser', title: string, detail: string, preview?: Preview, remember?: { readonly label: string; apply(): void } | null): Promise<boolean> {
+	private async approve(tool: ApprovalTool, title: string, detail: string, preview?: Preview, remember?: { readonly label: string; apply(): void } | null): Promise<boolean> {
 		if (!requiresApproval(this.getMode(), tool) || this.sessionApproved.has(tool)) {
 			return true;
 		}
-		const allow = 'Autoriser';
 		const always = remember === undefined ? { label: 'Autoriser pour la session', apply: () => this.sessionApproved.add(tool) } : remember;
+		const answer = await this.approvalPrompt?.({ tool, title, detail, rememberLabel: always?.label, hasDiff: !!preview }, preview ? () => this.openDiff(preview) : undefined);
+		if (answer !== undefined) {
+			if (answer === 'always') {
+				always?.apply();
+			}
+			return answer !== 'deny';
+		}
+		const allow = 'Autoriser';
 		const showDiff = 'Voir le diff';
 		const actions = [allow, ...(always ? [always.label] : []), ...(preview ? [showDiff] : [])];
 		for (;;) {
@@ -335,19 +405,20 @@ export class AgentToolRunner {
 	}
 
 	private denied(path: string): ToolOutcome {
-		return { ok: false, label: `Accès refusé : ${path}`, result: 'Erreur : chemin hors du projet ou fichier sensible (.env, clés) : accès refusé.' };
+		return { ok: false, label: `Accès refusé : ${path}`, result: 'Erreur : chemin hors du projet ou fichier sensible (.env, clés) : accès refusé. Hors du projet, seuls les dossiers dont l\'utilisateur a écrit le chemin absolu sont lisibles (read_file, list_dir, search, read_document avec ce chemin absolu).' };
 	}
 
 	/** A missing path, with the closest names in its nearest existing folder and in the file index (as opencode's read tool). */
 	private async notFound(root: string, rel: string, target: string): Promise<ToolOutcome> {
+		const external = !resolveInside(root, target);
 		let parent = path.dirname(target);
-		while (parent.length > root.length && !await fs.promises.stat(parent).then(stat => stat.isDirectory(), () => false)) {
+		while ((external ? parent !== path.dirname(parent) : parent.length > root.length) && !await fs.promises.stat(parent).then(stat => stat.isDirectory(), () => false)) {
 			parent = path.dirname(parent);
 		}
 		const names = await fs.promises.readdir(parent).catch(() => []);
-		const prefix = path.relative(root, parent).split(path.sep).join('/');
+		const prefix = external ? parent : path.relative(root, parent).split(path.sep).join('/');
 		const nearby = similarNames(names, path.basename(target)).map(name => prefix ? `${prefix}/${name}` : name);
-		const indexed = this.fileIndex.search(path.basename(target).replace(/\.[^.]*$/, ''), 5);
+		const indexed = external ? [] : this.fileIndex.search(path.basename(target).replace(/\.[^.]*$/, ''), 5);
 		const suggestions = [...new Set([...nearby, ...indexed])].filter(file => !isSensitivePath(file)).slice(0, 5);
 		const hint = suggestions.length ? `\nVouliez-vous dire :\n${suggestions.join('\n')}` : '\nUtilisez find_files pour retrouver le bon chemin.';
 		return { ok: false, label: `Introuvable : ${rel}`, result: `Erreur : ${rel} n'existe pas.${hint}` };
@@ -400,7 +471,7 @@ export class AgentToolRunner {
 	}
 
 	private async readDocument(root: string, rel: string): Promise<ToolOutcome> {
-		const target = await this.safePath(root, rel);
+		const target = await this.safePath(root, rel, true);
 		if (!target || isSensitivePath(rel)) {
 			return this.denied(rel);
 		}
@@ -481,7 +552,7 @@ export class AgentToolRunner {
 	}
 
 	private async readFile(root: string, rel: string, offset: unknown, limit: unknown): Promise<ToolOutcome> {
-		const target = await this.safePath(root, rel);
+		const target = await this.safePath(root, rel, true);
 		if (!target || isSensitivePath(rel)) {
 			return this.denied(rel);
 		}
@@ -511,7 +582,7 @@ export class AgentToolRunner {
 	}
 
 	private async listDir(root: string, rel: string): Promise<ToolOutcome> {
-		const target = await this.safePath(root, rel);
+		const target = await this.safePath(root, rel, true);
 		if (!target) {
 			return this.denied(rel);
 		}
@@ -527,7 +598,7 @@ export class AgentToolRunner {
 	}
 
 	private async search(root: string, pattern: string, rel: string): Promise<ToolOutcome> {
-		const target = await this.safePath(root, rel);
+		const target = await this.safePath(root, rel, true);
 		if (!target) {
 			return this.denied(rel);
 		}

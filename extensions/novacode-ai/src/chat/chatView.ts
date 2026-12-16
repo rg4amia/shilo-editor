@@ -12,7 +12,7 @@ import { endpointPort, waitForReachable } from '../connectivity';
 import { ConcurrencyLimit, FileClaims } from '../agent/parallel';
 import { staticProblems, typeScriptErrorsIn } from '../agent/codeChecks';
 import type { WorkspaceIndex } from '../index/workspaceIndex';
-import { AgentToolRunner, ProposedContentProvider, ToolOutcome } from '../agent/agentTools';
+import { AgentToolRunner, ApprovalChoice, ApprovalRequest, ProposedContentProvider, ToolOutcome } from '../agent/agentTools';
 import { LOOP_STOP, LOOP_THRESHOLD, LoopGuard, loopMessage } from '../agent/loopGuard';
 import { DEFAULT_EXPLORE_BUDGET, ExploreBudget } from '../agent/exploreBudget';
 import { NO_ACTION_PROMPT, endsWithOffer, goAheadMessage, isGoAhead } from '../agent/goAhead';
@@ -27,6 +27,7 @@ import { matchSkills, skillPreamble } from '../skills/skillRouter';
 import { MAX_SUGGESTED_SKILLS, SKILL_SUGGEST_PROMPT, mergeSkillSuggestions, parseSkillSuggestions, skillSuggestInput } from '../skills/skillSuggest';
 import { MAX_STALLED_ROUNDS, gateMessage, harnessPhase, latestTasksProgress } from '../harness/projectGate';
 import { TraceEvent, appendTrace } from '../harness/trace';
+import { languageDirective } from './language';
 import { FOLLOW_UPS_PROMPT, type FollowUp, followUpsInput, localFollowUps, parseFollowUps } from './followUps';
 import { buildChatHtml } from './chatHtml';
 import { MissionEmitter } from '../protocol/bridge';
@@ -79,6 +80,18 @@ const LEAN_ROUND_CHARS = 120_000;
 const SYSTEM_PROMPT = [
 	`${BASE_IDENTITY} Tu travailles directement dans le projet de l'utilisateur : tu explores, modifies, exécutes et vérifies. Réponds dans la langue de l'utilisateur, de façon concise et concrète.`,
 
+	`## Exactitude : règles absolues
+Ton travail n'a de valeur que s'il est exact. Une réponse courte et vraie vaut mieux qu'une réponse complète et inventée.
+- Source obligatoire : chaque affirmation sur le projet (fichier, classe, méthode, route, clé de config, colonne, valeur en base, résultat de test) vient d'une sortie d'outil de CETTE conversation (read_file, search, graph_query, db_query, run_command…). Pas de sortie d'outil = tu ne sais pas : vérifie d'abord, ou écris « non vérifié ».
+- Jamais de nom deviné : avant d'utiliser ou de citer une fonction, une méthode, un helper, une route, une table, une clé de config ou un fichier, confirme qu'il existe (search ou read_file). Ne suppose pas qu'une API de framework ou de paquet existe dans la version du projet : vérifie dans vendor/ ou node_modules/ si besoin.
+- \`chemin:ligne\` : seulement des chemins et numéros de ligne que tu as vus dans une sortie d'outil. Sinon cite le chemin sans numéro.
+- Chiffres et résultats recopiés à l'identique depuis la sortie de la commande (nombre de tests, assertions, durées, messages d'erreur). N'arrondis pas, n'additionne pas des sorties différentes, ne cite pas un test qui n'apparaît pas dans la sortie.
+- Affirmations négatives (« aucune régression », « rien d'autre n'a changé », « aucune route ni écran touché », « ce cas n'existe pas ») : interdites sans vérification (git diff --stat, search, test). Sinon : « non vérifié ».
+- Une commande échouée, coupée ou vide ne prouve rien : dis-le tel quel, ne comble pas le trou par une supposition.
+- La demande de l'utilisateur peut contenir des hypothèses fausses (fichier, nom, comportement) : confronte-les au code et signale l'écart au lieu de t'y conformer.
+- Si tu hésites entre deux interprétations ou deux causes, vérifie ; si c'est impossible, dis lequel est le plus probable et pourquoi, sans le présenter comme un fait.
+- Avant ta réponse finale, relis-la phrase par phrase : supprime ou marque « non vérifié » toute affirmation que tu ne peux pas rattacher à une sortie d'outil de cette conversation.`,
+
 	`## Observations
 Avant chaque série d'appels d'outils, écris en une ou deux phrases ce que tu viens de constater et ce que tu vas faire ensuite (par exemple : « Le modal utilise un input file simple ; KYCVerification.tsx a déjà un dropzone, je m'en inspire. »). Cite les fichiers par leur nom. Sans formule d'annonce (« Je vais lire… ») : une observation utile, pas un récit.`,
 
@@ -126,7 +139,7 @@ Les chemins sont relatifs à la racine du projet. Appelle en même temps les out
   2. Vérifie chacune sur les données réelles du cas précis : db_query pour la base, run_command pour le reste (tests, curl, artisan…).
   3. Conclus par LA condition qui bloque : \`fichier:ligne\`, valeur constatée, options de correction (données ou code) et celle que tu recommandes.
   Si une donnée n'a pas pu être vérifiée, dis-le, au lieu de lister des causes « possibles ».
-- Document Word, PDF ou Excel : crée-le avec create_document. Ne dis jamais que tu ne peux pas produire ces formats et ne te rabats pas sur un .txt.
+- Document Word, PDF ou Excel : crée-le avec create_document. Ne dis jamais que tu ne peux pas produire ces formats et ne te rabats pas sur un .txt. Pour un document technique ou un dossier (architecture, dépendances, API, déploiement…), appelle d'abord use_skill « redaction-document » et suis sa méthode : couvre toutes les sources citées par l'utilisateur (y compris un back-end dans un autre dossier), compte et mesure au lieu de rester vague, puis livre le document dans le même tour, sans t'arrêter sur un plan.
 - Décision métier incertaine : ne modifie pas le code partagé. Demande confirmation avec ask_user (question précise, options claires).`,
 
 	`## Prudence
@@ -152,6 +165,8 @@ Les chemins sont relatifs à la racine du projet. Appelle en même temps les out
 
 	`## Réponse finale
 - Courte, en Markdown simple. Commence par le résultat, pas par « Modifié. » ou « Terminé. ».
+- **Vérifié** ne contient que des commandes réellement exécutées dans cette conversation, avec leur résultat recopié de la sortie. Ce que tu n'as pas exécuté va dans **Non vérifié**, sans conjecture sur son résultat.
+- N'ajoute pas de rubriques de remplissage (« Cas non couverts », « Régressions ») si tu n'as rien vérifié à leur sujet.
 - Pour un travail effectué, utilise si besoin ces rubriques : **Modifié**, **Vérifié**, **Non vérifié ou bloqué**.
 - Chaque fichier cité : \`chemin:ligne\` sur la même ligne que son explication, jamais une puce vide suivie du chemin à la ligne. Un seul niveau de puces.
 - Termine par une phrase qui résume ce que tu as fait ou constaté, et par la prochaine action utile s'il y en a une.`,
@@ -186,6 +201,8 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 	private readonly environmentNotices = new Set<string>();
 	/** Questions of `ask_user` waiting for the form in the panel: resent if the panel reloads. */
 	private readonly asks = new Map<string, { readonly questions: readonly AskQuestion[]; readonly resolve: (answers: unknown) => void }>();
+	/** Edits and commands waiting for the user's decision in the approval screen: resent if the panel reloads. */
+	private readonly approvals = new Map<string, { readonly request: ApprovalRequest; readonly openDiff?: () => Promise<void>; readonly resolve: (choice: ApprovalChoice) => void }>();
 	private cancellation: vscode.CancellationTokenSource | undefined;
 	private view: vscode.WebviewView | undefined;
 	/** Extension folder: source of the cockpit assets (`media`) and of the demo mission (`fixtures`). */
@@ -255,6 +272,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 		this.deployment = isValidDeployment(deployment) ? deployment : undefined;
 		this.proposedContent = proposed;
 		this.agentTools = new AgentToolRunner(workspaceIndex.index, tools, skillsRoot, () => this.mode, proposed, query => searchSessions(this.sessions(), query, this.sessionId), (task, agent, token) => this.runSubAgent(task, agent, token), browserProfileDir, secrets);
+		this.agentTools.setApprovalPrompt((request, openDiff) => this.askApproval(request, openDiff));
 		workspaceIndex.onDidChange(() => this.refreshTools());
 	}
 
@@ -369,7 +387,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 		if (typeof message !== 'object' || message === null) {
 			return;
 		}
-		const m = message as { type?: unknown; text?: unknown; useContext?: unknown; skills?: unknown; noSkills?: unknown; name?: unknown; dataUrl?: unknown; uris?: unknown; value?: unknown; path?: unknown; line?: unknown; id?: unknown; answers?: unknown; fields?: unknown; apiKey?: unknown };
+		const m = message as { type?: unknown; text?: unknown; useContext?: unknown; skills?: unknown; noSkills?: unknown; name?: unknown; dataUrl?: unknown; uris?: unknown; value?: unknown; path?: unknown; line?: unknown; id?: unknown; answers?: unknown; choice?: unknown; fields?: unknown; apiKey?: unknown };
 		switch (m.type) {
 			case 'pasteImage':
 				return this.addPastedImage(m.name, m.dataUrl);
@@ -477,6 +495,16 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 					this.postAttachments();
 				}
 				return;
+			case 'approvalAnswer':
+				if (typeof m.id === 'string' && (m.choice === 'allow' || m.choice === 'always' || m.choice === 'deny')) {
+					this.approvals.get(m.id)?.resolve(m.choice);
+				}
+				return;
+			case 'approvalDiff':
+				if (typeof m.id === 'string') {
+					await this.approvals.get(m.id)?.openDiff?.();
+				}
+				return;
 			case 'askAnswer':
 				if (typeof m.id === 'string' && Array.isArray(m.answers)) {
 					this.asks.get(m.id)?.resolve(m.answers);
@@ -497,6 +525,9 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 				}
 				for (const [id, ask] of this.asks) {
 					this.post({ type: 'ask', id, questions: ask.questions });
+				}
+				for (const [id, approval] of this.approvals) {
+					this.post({ type: 'approval', id, request: approval.request });
 				}
 				this.postTurns();
 				this.sendContextInfo();
@@ -642,6 +673,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 		const recent = this.sessions().filter(session => session.id !== this.sessionId).slice(0, 8)
 			.map(session => `- ${session.title} (${new Date(session.updatedAt).toISOString().slice(0, 10)})`).join('\n');
 		const php = await this.phpPromptLine();
+		const readable = await this.agentTools.grantReadFolders(this.history.filter(message => message.role === 'user').map(userText).join('\n'));
 		const plan = this.plan?.some(step => step.status !== 'completed')
 			? this.plan.map(step => `${step.status === 'completed' ? '[x]' : step.status === 'in_progress' ? '[en cours]' : '[ ]'} ${step.step}`).join('\n')
 			: '';
@@ -651,12 +683,15 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 			instructions ? `Instructions du projet (à respecter) :\n${instructions}` : '',
 			memory ? `Mémoire du projet (${'.shilo/memory.md'}) :\n${memory}` : '',
 			php,
+			readable.length ? `Dossiers hors du projet ouverts en lecture seule (cités par l'utilisateur ou ouverts dans l'éditeur) :\n${readable.map(folder => `- ${folder}`).join('\n')}\nLis-les avec read_file, list_dir, search et read_document en passant le chemin absolu (ex. ${readable[0]}/README.md), jamais par cat ou sed dans run_command. graph_query et find_files ne couvrent que le projet ouvert. Aucune écriture dans ces dossiers.` : '',
 			plan ? `Plan en cours de cette conversation (reprends-le à la première étape non terminée si l'utilisateur dit « continuer », et tiens-le à jour avec update_plan) :\n${plan}` : '',
 			recent ? `Conversations précédentes sur ce projet (détails avec search_conversations) :\n${recent}` : '',
 			repoMap ? `Carte du projet (fichiers et définitions principales ; lis le fichier avec read_file avant de le modifier) :\n${repoMap}` : '',
 			map ? `Projet : ${map} Utilise graph_query en premier pour comprendre l\'architecture et les dépendances (graphe graphify), find_files pour retrouver un fichier par son nom, puis read_file.` : '',
 			this.subAgents.length > 1 ? `Sous-agents disponibles pour l'outil task (choisis-en un avec agent quand sa description correspond à la tâche) :\n${subAgentsSummary(this.subAgents)}` : '',
 			skills ? `Compétences disponibles : appelle use_skill avec le nom exact dès qu\'une compétence correspond à la demande (revue, débogage, tests, design…), puis suis ses instructions.\n${skills}` : '',
+			// Last, so that it wins over the French of everything above.
+			languageDirective(this.history.filter(message => message.role === 'user').reverse().map(userText).filter(text => !text.startsWith('[') && !text.startsWith('Résumé de la partie précédente'))),
 		].filter(Boolean).join('\n\n');
 	}
 
@@ -1635,6 +1670,44 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 			}
 			source.dispose();
 		}
+	}
+
+	/**
+	 * Shows an edit or a command waiting for approval in the panel's approval screen and waits for the
+	 * decision. Undefined when the panel is closed (the runner then uses the modal dialog); a stopped
+	 * turn or a closed panel counts as a refusal.
+	 */
+	private async askApproval(request: ApprovalRequest, openDiff?: () => Promise<void>): Promise<ApprovalChoice | undefined> {
+		const view = this.view;
+		if (!view || !this.webviewReady) {
+			return undefined;
+		}
+		const token = this.cancellation?.token;
+		if (token?.isCancellationRequested) {
+			return 'deny';
+		}
+		if (!view.visible) {
+			view.show(true);
+		}
+		this.mission?.status('En attente de votre autorisation');
+		const id = newId();
+		return new Promise<ApprovalChoice>(resolve => {
+			const subscriptions: vscode.Disposable[] = [];
+			const finish = (choice: ApprovalChoice) => {
+				if (!this.approvals.delete(id)) {
+					return;
+				}
+				subscriptions.forEach(d => d.dispose());
+				this.post({ type: 'approvalClosed', id, choice });
+				resolve(choice);
+			};
+			this.approvals.set(id, { request, openDiff, resolve: finish });
+			if (token) {
+				subscriptions.push(token.onCancellationRequested(() => finish('deny')));
+			}
+			subscriptions.push(view.onDidDispose(() => finish('deny')));
+			this.post({ type: 'approval', id, request });
+		});
 	}
 
 	/** `ask_user`: shows the questions as a form in the panel and waits for the answers (or the end of the turn). */

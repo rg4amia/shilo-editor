@@ -288,6 +288,16 @@ const STYLE = String.raw`
 	#netBanner[hidden] { display: none; }
 	#netBanner.ok { border-color: var(--nova-accent); color: var(--nova-accent); }
 	#netBanner .spacer { flex: 1; }
+	#approvalDock { margin: 0 10px 8px; max-height: 60vh; display: flex; flex-direction: column; gap: var(--shilo-space-2); border: 1px solid color-mix(in srgb, var(--nova-warn, var(--shilo-accent)) 60%, var(--shilo-border)); border-radius: var(--shilo-radius-lg); background: var(--vscode-editorWidget-background, var(--vscode-input-background)); padding: var(--shilo-space-3); animation: rise var(--shilo-dur-base) var(--shilo-ease-out); }
+	#approvalDock[hidden] { display: none; }
+	#approvalDock .approval-head { display: flex; align-items: center; gap: 6px; font-size: var(--shilo-font-size-sm); color: var(--nova-warn, var(--shilo-accent)); text-transform: uppercase; letter-spacing: 0.04em; font-weight: 600; }
+	#approvalDock .approval-head .count { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--shilo-fg-muted); }
+	#approvalDock .approval-title { font-weight: 600; line-height: 1.4; }
+	#approvalDock .approval-detail { margin: 0; min-height: 0; flex: 1 1 auto; overflow: auto; max-height: 32vh; padding: 8px 10px; border-radius: var(--shilo-radius-md); border: 1px solid var(--shilo-border); background: var(--vscode-textCodeBlock-background, var(--vscode-input-background)); font-family: var(--vscode-editor-font-family, monospace); font-size: var(--vscode-editor-font-size, 12px); white-space: pre-wrap; overflow-wrap: anywhere; }
+	#approvalDock .actions { display: flex; flex-wrap: wrap; gap: 6px; }
+	#approvalDock .approval-keys { font-size: var(--shilo-font-size-sm); color: var(--shilo-fg-muted); }
+	.msg.approval-trace { font-size: var(--shilo-font-size-sm); color: var(--shilo-fg-muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+	.msg.approval-trace.denied { color: var(--nova-warn, var(--shilo-fg-muted)); }
 	#askDock { margin: 0 10px 8px; max-height: 55vh; overflow-y: auto; border: 1px solid color-mix(in srgb, var(--shilo-accent) 45%, var(--shilo-border)); border-radius: var(--shilo-radius-lg); background: var(--vscode-editorWidget-background, var(--vscode-input-background)); padding: var(--shilo-space-3); animation: rise var(--shilo-dur-base) var(--shilo-ease-out); }
 	#askDock .qform-head { display: flex; align-items: center; gap: 6px; font-weight: 600; margin-bottom: var(--shilo-space-2); }
 	#askDock .qform-head .count { margin-left: auto; font-weight: 400; color: var(--shilo-fg-muted); font-size: var(--shilo-font-size-sm); }
@@ -433,6 +443,7 @@ const BODY = String.raw`
 	<div id="srStatus" class="sr-only" role="status" aria-live="polite"></div>
 	<div id="netBanner" role="status" aria-live="polite" hidden><span id="netText"></span><span class="spacer"></span></div>
 	<div id="env"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="7" rx="1"/><path d="M1 12.5h14"/></svg><span>Travailler en local</span><span class="muted" id="envName"></span></div>
+	<div id="approvalDock" role="alertdialog" aria-label="Autorisation requise" hidden></div>
 	<div id="askDock" role="form" aria-label="Questions de Shilo" hidden></div>
 	<div id="composer">
 		<div id="popup" role="listbox" aria-label="Suggestions" hidden></div>
@@ -639,6 +650,7 @@ const SCRIPT = String.raw`
 		close.addEventListener('click', () => { box.hidden = true; box.textContent = ''; });
 		box.appendChild(close); box.hidden = false;
 	}
+	let cockpitMode = 'ask';
 	const cockpitHost = {
 		post: (message) => vscode.postMessage(message),
 		sendText: (text) => { if (!busy) { input.value = text; resize(); submit(); } },
@@ -653,6 +665,7 @@ const SCRIPT = String.raw`
 		for (const event of cockpitQueue.splice(0)) { cockpit.dispatch(event); }
 		if (pendingTurns) { cockpit.setTurns(pendingTurns); pendingTurns = null; }
 		if (pendingPlan) { cockpit.setPlan(pendingPlan); pendingPlan = null; }
+		cockpit.setMode(cockpitMode);
 	}
 	mountCockpit();
 	window.addEventListener('shilo-cockpit-ready', mountCockpit);
@@ -1177,6 +1190,7 @@ const SCRIPT = String.raw`
 	function setMode(value, notify) {
 		if (MODES.indexOf(value) < 0) { return; }
 		mode = value; $('mode').value = value; $('cfgMode').value = value;
+		cockpitMode = value; if (cockpit) { cockpit.setMode(value); }
 		$('mode').classList.toggle('mode-plan', value === 'plan');
 		$('mode').classList.toggle('mode-spec', value === 'spec');
 		$('mode').classList.toggle('mode-full', value === 'full');
@@ -1731,6 +1745,93 @@ const SCRIPT = String.raw`
 		}
 		card.appendChild(actions); log.appendChild(card); scrollDown();
 	}
+	// ---------- approvals: edits and commands waiting for the user's decision, docked above the composer ----------
+	const approvals = [];
+	/** Approvals answered in the panel (their closing is not reported again as « annulée »). */
+	const approvalsAnswered = new Set();
+	const APPROVAL_KINDS = {
+		run_command: { icon: 'terminal', label: 'Commande' },
+		edit_file: { icon: 'edit', label: 'Modification' },
+		write_file: { icon: 'edit', label: 'Fichier' },
+		create_document: { icon: 'file', label: 'Document' },
+		browser: { icon: 'vm', label: 'Navigateur' },
+	};
+	function approvalKind(tool) { return APPROVAL_KINDS[tool] || { icon: 'warning', label: 'Action' }; }
+	function showApproval(id, request) {
+		if (typeof id !== 'string' || !request || typeof request.title !== 'string' || approvals.some((a) => a.id === id)) { return; }
+		approvals.push({ id, request });
+		if (approvals.length === 1) { renderApproval(); } else { updateApprovalCount(); }
+	}
+	/** One muted line in the conversation recording the decision. */
+	function approvalTrace(request, choice) {
+		const kind = approvalKind(request.tool);
+		const granted = choice === 'allow' || choice === 'always';
+		const verdict = choice === 'always' ? 'autorisée pour la session' : choice === 'allow' ? 'autorisée' : choice === 'cancelled' ? 'annulée' : 'refusée';
+		const firstLine = String(request.detail || '').split('\n').find((l) => l.trim()) || '';
+		const what = request.tool === 'run_command' && firstLine ? firstLine.slice(0, 160) : request.title.replace(/\s*\?$/, '');
+		const el = add('approval-trace' + (granted ? '' : ' denied'), (granted ? '✓ ' : '✕ ') + kind.label + ' ' + verdict + ' : ' + what);
+		if (current && current.parentNode === log) { log.insertBefore(el, current); }
+		announce(kind.label + ' ' + verdict);
+	}
+	function closeApproval(id) {
+		const at = approvals.findIndex((a) => a.id === id);
+		if (at < 0) { approvalsAnswered.delete(id); return; }
+		const [approval] = approvals.splice(at, 1);
+		if (!approvalsAnswered.delete(id)) { approvalTrace(approval.request, 'cancelled'); }
+		if (at === 0) { renderApproval(); } else { updateApprovalCount(); }
+	}
+	function updateApprovalCount() {
+		const count = $('approvalDock').querySelector('.count');
+		if (count) { count.textContent = approvals.length > 1 ? '1 / ' + approvals.length : ''; }
+	}
+	function renderApproval() {
+		const dock = $('approvalDock');
+		dock.textContent = ''; dock.onkeydown = null;
+		const approval = approvals[0];
+		dock.hidden = !approval;
+		if (!approval) { return; }
+		const { id, request } = approval;
+		const kind = approvalKind(request.tool);
+		const head = document.createElement('div'); head.className = 'approval-head';
+		head.appendChild(icon(kind.icon, 'ico sm'));
+		head.appendChild(document.createTextNode('Autorisation requise · ' + kind.label));
+		const count = document.createElement('span'); count.className = 'count'; head.appendChild(count);
+		const title = document.createElement('div'); title.className = 'approval-title'; title.textContent = request.title;
+		dock.append(head, title);
+		if (request.detail) {
+			const detail = document.createElement('pre'); detail.className = 'approval-detail'; detail.tabIndex = 0;
+			detail.textContent = String(request.detail);
+			dock.appendChild(detail);
+		}
+		const decide = (choice) => () => {
+			if (approvals[0] !== approval) { return; }
+			approvalsAnswered.add(id);
+			vscode.postMessage({ type: 'approvalAnswer', id, choice });
+			approvalTrace(request, choice);
+			approvals.shift();
+			renderApproval();
+			if (!approvals.length) { input.focus(); }
+		};
+		const actions = document.createElement('div'); actions.className = 'actions';
+		const allow = button('Autoriser', 'Autoriser cette action (Ctrl+Entrée)', decide('allow'), 'primary');
+		actions.appendChild(allow);
+		if (typeof request.rememberLabel === 'string' && request.rememberLabel) {
+			actions.appendChild(button(request.rememberLabel, 'Ne plus demander pour ce type d\'action jusqu\'à la fin de la conversation', decide('always'), 'secondary'));
+		}
+		if (request.hasDiff) {
+			actions.appendChild(button('Voir le diff', 'Ouvrir la modification proposée côte à côte', () => vscode.postMessage({ type: 'approvalDiff', id }), 'secondary'));
+		}
+		actions.appendChild(button('Refuser', 'Refuser : Shilo devra proposer autre chose (Échap)', decide('deny'), 'secondary'));
+		const keys = document.createElement('div'); keys.className = 'approval-keys'; keys.textContent = 'Ctrl+Entrée : autoriser · Échap : refuser';
+		dock.append(actions, keys);
+		dock.onkeydown = (e) => {
+			if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); decide('allow')(); }
+			else if (e.key === 'Escape') { e.preventDefault(); decide('deny')(); }
+		};
+		updateApprovalCount();
+		allow.focus();
+		dock.scrollIntoView({ block: 'nearest' });
+	}
 	// ---------- ask_user: the agent's questions as a form, docked above the composer ----------
 	const asks = [];
 	function showAsk(id, questions) {
@@ -1846,6 +1947,8 @@ const SCRIPT = String.raw`
 				if (cockpit) { cockpit.setPlan(m.steps); } else { pendingPlan = m.steps; }
 				if (cockpitActive) { break; }
 				dropEmptyAssistant(); renderPlan(m.steps); break;
+			case 'approval': showApproval(m.id, m.request); break;
+			case 'approvalClosed': closeApproval(m.id); break;
 			case 'ask': showAsk(m.id, m.questions); break;
 			case 'askClosed': closeAsk(m.id); break;
 			case 'harness': renderHud(m); break;

@@ -7,7 +7,7 @@ import { isCockpitEvent } from "../src/protocol/events.js";
 import { initialState, reduce, reduceAll } from "../src/state/reducer.js";
 import { button, h, icon, replaceChildren } from "./dom.js";
 import { clock } from "./format.js";
-import { renderAnswer, renderEarlierTurns, renderMissionCard, renderNextTasks, renderPinnedPlan, renderRail, renderStatusLine, renderUserBubble } from "./flux.js";
+import { renderAnswer, renderEarlierTurns, renderMissionCard, renderNextTasks, renderPinnedPlan, renderRail, renderStatusLine, renderTranscript, renderUserBubble } from "./flux.js";
 import { renderGraphView } from "./graph-view.js";
 import { renderReview } from "./review.js";
 const VIEWS = [{ id: 'flux', label: 'Flux' }, { id: 'graph', label: 'Graphe' }, { id: 'review', label: 'Revue' }];
@@ -42,6 +42,8 @@ export class Cockpit {
     turns = { items: [], element: undefined };
     /** The plan of the conversation: it outlives each mission, unlike the mission's own plan. */
     conversationPlan = [];
+    /** Permission mode of the composer: only the Plan mode shows the plan and the phases. */
+    planMode = false;
     constructor(headerRoot, mainRoot, host) {
         this.mainRoot = mainRoot;
         this.host = host;
@@ -99,6 +101,14 @@ export class Cockpit {
         const valid = Array.isArray(steps) ? steps.filter((item) => typeof item?.step === 'string' && typeof item?.status === 'string') : [];
         this.conversationPlan = valid.slice(0, 50).map((item, index) => ({ id: String(index), label: item.step.slice(0, 300), status: item.status === 'completed' ? 'done' : item.status === 'in_progress' ? 'doing' : 'todo' }));
         this.schedule();
+    }
+    /** The composer's permission mode (`plan`, `spec`, `ask`, `acceptEdits`, `full`). */
+    setMode(mode) {
+        const planMode = mode === 'plan';
+        if (planMode !== this.planMode) {
+            this.planMode = planMode;
+            this.schedule();
+        }
     }
     setFollowUps(items) {
         this.followUps = items.filter(item => typeof item?.label === 'string' && typeof item?.prompt === 'string').slice(0, 4).map(item => ({ label: item.label.slice(0, 60), prompt: item.prompt.slice(0, 600) }));
@@ -256,7 +266,14 @@ export class Cockpit {
             this.fluxScroll = h('div', { class: 'sh-view sh-flux', on: { scroll: () => { const el = this.fluxScroll; this.stick = el.scrollHeight - el.scrollTop - el.clientHeight < 48; } } });
             replaceChildren(this.main, this.fluxScroll);
         }
-        replaceChildren(this.fluxScroll, renderPinnedPlan(this.conversationPlan.length ? this.conversationPlan : this.state.plan, this.state.status === 'running', () => this.schedule(), text => this.host.sendText(text)), this.turns.element, renderMissionCard(ctx), renderUserBubble(ctx), renderRail(ctx), renderAnswer(ctx), renderNextTasks(ctx, this.followUps), renderStatusLine(ctx));
+        this.fluxScroll.classList.toggle('is-transcript', !this.planMode);
+        if (this.planMode) {
+            replaceChildren(this.fluxScroll, renderPinnedPlan(this.conversationPlan.length ? this.conversationPlan : this.state.plan, this.state.status === 'running', () => this.schedule(), text => this.host.sendText(text)), this.turns.element, renderMissionCard(ctx), renderUserBubble(ctx), renderRail(ctx), renderAnswer(ctx), renderNextTasks(ctx, this.followUps), renderStatusLine(ctx));
+        }
+        else {
+            // Outside the Plan mode: a plain transcript. The plan keeps guiding the agent, unseen.
+            replaceChildren(this.fluxScroll, this.turns.element, renderUserBubble(ctx), renderTranscript(ctx), renderNextTasks(ctx, this.followUps), renderStatusLine(ctx));
+        }
         if (this.stick && this.state.status === 'running') {
             this.fluxScroll.scrollTop = this.fluxScroll.scrollHeight;
         }

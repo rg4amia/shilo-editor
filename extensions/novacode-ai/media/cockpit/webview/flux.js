@@ -1,7 +1,8 @@
 /*---------------------------------------------------------------------------------------------
  *  Shilo. Licensed under the MIT License.
  *--------------------------------------------------------------------------------------------*/
-// Flux view: mission card, user bubble, workflow rail, status line.
+// Flux view: mission card, user bubble, workflow rail, status line; or, outside the Plan mode, a
+// linear transcript (text, tool, result, diff) in the order things happened.
 import { PHASES } from "../src/protocol/events.js";
 import { changedFiles, diffStats, isStreamingDiff, phaseMeta, planProgress } from "../src/state/reducer.js";
 import { basename, isPackageRef } from "../src/state/graph.js";
@@ -16,6 +17,10 @@ const DONE_DIFF_LINES = 40;
 /** Journal lines shown per phase; older ones fold into a counter so a long mission stays fluent. */
 const MAX_JOURNAL = 14;
 const VERB = { read: 'Lecture', search: 'Recherche', edit: 'Modification', command: 'Commande' };
+/** Transcript tool names: short, like the tool rows of a terminal agent. */
+const TOOL_NAME = { read: 'Lire', search: 'Rechercher', edit: 'Modifier', command: 'Bash' };
+/** Transcript entries shown; older ones fold into a counter. */
+const MAX_TRANSCRIPT = 160;
 export function renderMissionCard(ctx) {
     const { state } = ctx;
     const repairs = state.repairs.length;
@@ -305,5 +310,61 @@ export function renderAnswer(ctx) {
 export function renderStatusLine(ctx) {
     const { state } = ctx;
     const text = state.statusText || (state.status === 'running' ? 'Shilo travaille' : '');
-    return h('div', { class: `sh-status${state.status === 'running' ? ' is-live' : ''}`, attrs: { role: 'status', 'aria-live': 'polite' } }, h('span', { class: 'sh-dots', attrs: { 'aria-hidden': 'true' } }, h('i'), h('i'), h('i')), h('span', { class: 'sh-status-text', text }), state.status === 'running' && h('span', { class: 'sh-hint', text: '⌘. pour piloter' }));
+    return h('div', { class: `sh-status${state.status === 'running' ? ' is-live' : ''}`, attrs: { role: 'status', 'aria-live': 'polite' } }, h('span', { class: 'sh-dots', attrs: { 'aria-hidden': 'true' } }, h('i'), h('i'), h('i')), h('span', { class: 'sh-status-text', text: state.status === 'running' && !/[….!?]$/.test(text) ? `${text}…` : text }), state.status === 'running' && h('span', { class: 'sh-chrono sh-meta sh-mono', text: clock(ctx.liveMs()) }), state.status === 'running' && h('span', { class: 'sh-hint', text: '⌘. pour piloter' }));
+}
+/** One tool as a transcript row: dot, tool name, target, then its result under a corner. */
+function transcriptTool(ctx, tool, diff) {
+    const isPath = tool.kind === 'read' || tool.kind === 'edit';
+    const failed = tool.status === 'failed' || tool.status === 'cancelled';
+    const result = tool.status === 'running' ? 'en cours…' : tool.status === 'cancelled' ? 'interrompu' : tool.error ?? tool.summary ?? '';
+    const target = tool.kind === 'command'
+        ? h('code', { class: 'sh-tx-cmd sh-mono', text: tool.target })
+        : isPath
+            ? button({ class: 'sh-tx-link sh-mono', label: `Ouvrir ${tool.target}`, text: tool.target, attrs: { title: tool.target }, onClick: () => ctx.post({ type: 'openFile', path: tool.target }) })
+            : h('span', { class: 'sh-tx-arg sh-mono', text: tool.target, attrs: { title: tool.target } });
+    return h('div', { class: `sh-tx-item is-tool is-${failed ? 'failed' : tool.status}${rise(ctx, `tx-tool-${tool.toolId}`)}` }, h('span', { class: 'sh-tx-dot', attrs: { 'aria-hidden': 'true' } }), h('div', { class: 'sh-tx-body' }, h('div', { class: 'sh-tx-head' }, h('span', { class: 'sh-tx-name', text: TOOL_NAME[tool.kind] }), tool.kind !== 'command' && target, h('span', { class: 'sh-spacer' }), tool.durationMs !== undefined && h('span', { class: 'sh-meta', text: duration(tool.durationMs) })), tool.kind === 'command' && target, result && h('div', { class: 'sh-tx-out' }, h('span', { class: 'sh-tx-corner', text: '⎿', attrs: { 'aria-hidden': 'true' } }), h('span', { class: 'sh-tx-out-text', text: result })), diff && renderDiffCard(ctx, diff)));
+}
+/**
+ * The mission as a conversation transcript: what the agent said, each tool with its result, each
+ * diff under the edit that made it, then the answer. No phases and no plan: the plan still guides
+ * the agent, it is just not shown outside the Plan mode.
+ */
+export function renderTranscript(ctx) {
+    const { state } = ctx;
+    const items = [
+        ...state.tools.map((tool) => ({ t: tool.startedAt, tool })),
+        ...state.insights.map((insight, index) => ({ t: insight.t, text: insight.text, key: `tx-obs-${index}` })),
+    ].sort((a, b) => a.t - b.t);
+    // A file's diff goes under the last edit of that file.
+    const lastEdit = new Map();
+    for (const tool of state.tools) {
+        if (tool.kind === 'edit' && tool.status !== 'failed') {
+            lastEdit.set(tool.target, tool.toolId);
+        }
+    }
+    const diffs = new Map(state.diffs.map(diff => [diff.path, diff]));
+    const shown = items.slice(-MAX_TRANSCRIPT);
+    const list = h('div', { class: 'sh-tx', attrs: { role: 'log', 'aria-label': 'Déroulé' } });
+    if (items.length > shown.length) {
+        list.append(h('div', { class: 'sh-meta sh-tx-older', text: `… ${plural(items.length - shown.length, 'étape antérieure', 'étapes antérieures')}` }));
+    }
+    for (const item of shown) {
+        if ('tool' in item) {
+            const diff = lastEdit.get(item.tool.target) === item.tool.toolId ? diffs.get(item.tool.target) : undefined;
+            list.append(transcriptTool(ctx, item.tool, diff));
+        }
+        else {
+            list.append(h('div', { class: `sh-tx-item is-text${rise(ctx, item.key)}` }, h('span', { class: 'sh-tx-dot', attrs: { 'aria-hidden': 'true' } }), h('div', { class: 'sh-tx-body' }, h('p', { class: 'sh-tx-text', text: item.text }))));
+        }
+    }
+    // Diffs without a matching edit row (a stored mission, a command that changed files).
+    const placed = new Set(state.tools.filter(tool => lastEdit.get(tool.target) === tool.toolId).map(tool => tool.target));
+    for (const diff of state.diffs.filter(entry => !placed.has(entry.path))) {
+        list.append(h('div', { class: 'sh-tx-item is-tool is-ok' }, h('span', { class: 'sh-tx-dot', attrs: { 'aria-hidden': 'true' } }), h('div', { class: 'sh-tx-body' }, renderDiffCard(ctx, diff))));
+    }
+    const answer = state.status !== 'running' ? state.finish?.summary : undefined;
+    if (answer) {
+        list.append(h('section', { class: `sh-tx-item is-answer${rise(ctx, 'tx-answer')}`, attrs: { 'aria-label': 'Réponse de Shilo' } }, h('span', { class: 'sh-tx-dot', attrs: { 'aria-hidden': 'true' } }), h('div', { class: 'sh-tx-body' }, ctx.markdown(answer))));
+    }
+    return list;
 }

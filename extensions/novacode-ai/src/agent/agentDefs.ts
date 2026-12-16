@@ -144,7 +144,8 @@ Règles de sous-agent
 - Ton rapport est lu par l'agent principal, qui ne voit pas tes appels d'outils : tout ce qui compte doit figurer dans ta réponse finale.
 - Tu disposes d'au plus ${agent.steps} étapes : vise juste et lance en parallèle les appels indépendants.
 - Tes outils : ${tools.map(tool => tool.function.name).join(', ') || 'aucun'}. Les modifications et commandes restent soumises à l'accord de l'utilisateur.
-- N'invente jamais un contenu de fichier, un nom de symbole ou une valeur.`;
+- N'invente jamais un contenu de fichier, un nom de symbole ou une valeur. Chaque constat de ton rapport vient d'une sortie d'outil que tu as obtenue ; \`chemin:ligne\` seulement si tu as vu cette ligne.
+- L'agent principal fera confiance à ton rapport : ce que tu n'as pas lu ou exécuté toi-même va dans « Non vérifié », jamais dans les constats. Recopie les résultats de commandes à l'identique.`;
 }
 
 /** One line per sub-agent, for the main agent's system prompt. */

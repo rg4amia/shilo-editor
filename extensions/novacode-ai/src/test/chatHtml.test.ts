@@ -53,6 +53,11 @@ test('panel script is valid JavaScript and offers the skill picker', () => {
 	assert.deepStrictEqual(['id="skillBtn"', 'id="skillChips"', 'noSkills'].map(part => html.includes(part)), [true, true, true]);
 });
 
+test('approvals are shown in the panel\'s own approval screen, docked above the composer', () => {
+	const html = buildChatHtml('vscode-webview:', 'nonce', []);
+	assert.deepStrictEqual(['id="approvalDock"', "case 'approval':", "case 'approvalClosed':", "type: 'approvalAnswer'", "type: 'approvalDiff'", html.indexOf('id="approvalDock"') < html.indexOf('id="composer"')].map(part => part === true || (typeof part === 'string' && html.includes(part))), [true, true, true, true, true, true]);
+});
+
 test('cockpit page: stylesheets and module come from the media folder, CSP allows fonts and modules only from cspSource', () => {
 	const html = buildChatHtml('vscode-webview://x', 'NONCE', [], { mediaUri: 'vscode-webview://x/media', theme: 'vscode' });
 	const csp = buildCsp('vscode-webview://x', 'NONCE');
