@@ -86,7 +86,7 @@ test('all bundled skills are valid and loadable', async () => {
 	const root = path.resolve('skills');
 	const { skills, issues } = await discoverSkills(root);
 	assert.deepEqual(issues, []);
-	assert.equal(skills.length, 14);
+	assert.equal(skills.length, 15);
 	for (const skill of skills) {
 		assert.ok((await loadSkillBody(skill, root)).length > 0, skill.name);
 	}

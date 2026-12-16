@@ -31,6 +31,8 @@ import { AgentToolName, BATCH_ARGS, MAX_BATCH, SPEC_DIR, isSpecDocument, MAX_REA
 
 /** Longest a command may run (tests, builds); past it, it is stopped. */
 const COMMAND_TIMEOUT_MS = 300_000;
+/** UI generation delegated to Claude Code (claude-ui skill) takes longer than an ordinary command. */
+const CLAUDE_UI_TIMEOUT_MS = 1_200_000;
 export interface ToolOutcome {
 	/** Text returned to the model. */
 	readonly result: string;
@@ -688,7 +690,7 @@ export class AgentToolRunner {
 		if (decision.effect === 'ask' && !await this.approve('run_command', 'Exécuter cette commande ?', command.slice(0, 1000), undefined, remember)) {
 			return { ok: false, label: 'Commande refusée', result: 'L\'utilisateur a refusé la commande.' };
 		}
-		const result = await run('/bin/zsh', ['-lc', command], { cwd: root, timeoutMs: COMMAND_TIMEOUT_MS });
+		const result = await run('/bin/zsh', ['-lc', command], { cwd: root, timeoutMs: /\/claude-ui\/claude-ui\.sh\b/.test(command) ? CLAUDE_UI_TIMEOUT_MS : COMMAND_TIMEOUT_MS });
 		const output = await this.fitOutput(root, `${result.stdout}${result.stderr ? `\n[stderr]\n${result.stderr}` : ''}`.trim() || '(aucune sortie)');
 		this.lastCommandOutput = { command, output };
 		return { ok: result.ok, label: description?.trim() ? description.trim().slice(0, 80) : `Commande : ${command.slice(0, 60)}`, result: `${result.ok ? 'Succès' : 'Échec'}\n${output}` };
