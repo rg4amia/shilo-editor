@@ -43,6 +43,7 @@ import { buildContext, FileContext, isSensitivePath, isShiloOutputPath } from '.
 import { MEMORY_FILE, MEMORY_HEADER, consistentLength, leanContextWindow, shrinkOlderToolMessages, searchSessions, splitForCompaction, totalChars, transcriptText } from './memory';
 import { readCheckpoints, readSessions, sessionTitle, setPinned, StoredCheckpoint, StoredSession, summarizeSessions, transcriptFromHistory, trimForStorage, upsertSession } from './sessions';
 import { findBinary, run, ToolManager, toolPurpose } from '../tools/toolManager';
+import { formatDuration, tail, type BackgroundTaskInfo } from '../agent/backgroundTasks';
 import { PHP_CANDIDATES, isEnvironmentFailure, requiredPhpVersion, versionAtLeast } from '../agent/phpRuntime';
 import { pathExists, statOrUndefined } from '../fsAsync';
 
@@ -140,6 +141,7 @@ Les chemins sont relatifs à la racine du projet. Appelle en même temps les out
   3. Conclus par LA condition qui bloque : \`fichier:ligne\`, valeur constatée, options de correction (données ou code) et celle que tu recommandes.
   Si une donnée n'a pas pu être vérifiée, dis-le, au lieu de lister des causes « possibles ».
 - Document Word, PDF ou Excel : crée-le avec create_document. Ne dis jamais que tu ne peux pas produire ces formats et ne te rabats pas sur un .txt. Pour un document technique ou un dossier (architecture, dépendances, API, déploiement…), appelle d'abord use_skill « redaction-document » et suis sa méthode : couvre toutes les sources citées par l'utilisateur (y compris un back-end dans un autre dossier), compte et mesure au lieu de rester vague, puis livre le document dans le même tour, sans t'arrêter sur un plan.
+- Tâches longues : serveur de développement, watcher, suite de tests complète, build ou génération de plusieurs minutes → run_command avec run_in_background: true, puis continue le reste du travail (lecture, écriture, autres vérifications) au lieu d'attendre. Tu es prévenu automatiquement à la fin de chaque tâche de fond. N'attends que quand tu ne peux plus avancer sans le résultat (task_output avec wait_seconds). Arrête avec task_stop les serveurs devenus inutiles avant de conclure, sauf si l'utilisateur veut les garder.
 - Création ou refonte d'interface (écran, page, composant, design UI/UX) : appelle use_skill « claude-ui » et délègue l'écriture à Claude Code comme elle l'indique ; tu prépares le brief, puis tu vérifies et intègres.
 - Décision métier incertaine : ne modifie pas le code partagé. Demande confirmation avec ask_user (question précise, options claires).`,
 
@@ -215,6 +217,9 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 	private missionEvents: CockpitEvent[] = [];
 	/** Messages typed during a mission: they reach the agent at its next step without stopping it. */
 	private guidance: string[] = [];
+	/** Ends of background tasks not told to the agent yet (sent at its next step, or in a new turn when idle). */
+	private backgroundNotes: string[] = [];
+	private backgroundResume: ReturnType<typeof setTimeout> | undefined;
 	private demoTimers: ReturnType<typeof setTimeout>[] = [];
 	private sessionId = newId();
 	private mode: PermissionMode;
@@ -274,7 +279,55 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 		this.proposedContent = proposed;
 		this.agentTools = new AgentToolRunner(workspaceIndex.index, tools, skillsRoot, () => this.mode, proposed, query => searchSessions(this.sessions(), query, this.sessionId), (task, agent, token) => this.runSubAgent(task, agent, token), browserProfileDir, secrets);
 		this.agentTools.setApprovalPrompt((request, openDiff) => this.askApproval(request, openDiff));
+		this.agentTools.setSession(() => this.sessionId, command => this.post({ type: 'foregroundCommand', text: command ?? '' }));
+		this.agentTools.background.onChange(() => this.postBackgroundTasks());
+		this.agentTools.background.onEnd((task, output) => this.backgroundEnded(task, output));
 		workspaceIndex.onDidChange(() => this.refreshTools());
+	}
+
+	/** Background tasks for the panel bar (elapsed time is computed by the panel). */
+	private postBackgroundTasks(): void {
+		this.post({ type: 'backgroundTasks', items: this.agentTools.background.list().map(task => ({ id: task.id, description: task.description, command: task.command.slice(0, 300), state: task.state, startedAt: task.startedAt, endedAt: task.endedAt, exitCode: task.exitCode, logFile: task.logFile })) });
+	}
+
+	/** Stops every background task (extension shutdown). */
+	stopBackgroundTasks(): void {
+		this.agentTools.background.stopAll();
+	}
+
+	/**
+	 * A background task ended: the agent hears about it at its next step if a turn is running,
+	 * otherwise a new turn starts on its own (setting `shilo.backgroundAutoResume`), like a reply.
+	 */
+	private backgroundEnded(task: BackgroundTaskInfo, output: string): void {
+		if (task.sessionId !== this.sessionId) {
+			return; // started in another conversation: only the panel shows it
+		}
+		const verdict = task.state === 'stopped' ? 'arrêtée' : task.exitCode === 0 ? 'terminée avec succès (code 0)' : `terminée en échec (code ${task.exitCode ?? '?'})`;
+		const last = tail(output, 25, 3_000);
+		this.backgroundNotes.push(`[Notification : la tâche de fond ${task.id} (« ${task.description} ») est ${verdict} après ${formatDuration((task.endedAt ?? Date.now()) - task.startedAt)}.${task.logFile ? ` Journal : ${task.logFile}.` : ''}]${last ? `\nDernières lignes :\n${last}` : ''}`);
+		if (task.state === 'stopped') {
+			this.backgroundNotes.pop(); // stopped on purpose (task_stop, panel): nothing to react to
+			return;
+		}
+		this.post({ type: 'notice', text: `Tâche de fond ${task.id} ${verdict}.`, transient: !!this.cancellation });
+		this.scheduleBackgroundResume();
+	}
+
+	/** Starts a turn for the pending notifications once idle (several ends close together give one turn). */
+	private scheduleBackgroundResume(): void {
+		if (this.cancellation || !this.backgroundNotes.length || this.backgroundResume || !vscode.workspace.getConfiguration('shilo').get<boolean>('backgroundAutoResume', true)) {
+			return;
+		}
+		this.backgroundResume = setTimeout(() => {
+			this.backgroundResume = undefined;
+			if (this.cancellation || !this.backgroundNotes.length) {
+				return;
+			}
+			const text = `${this.backgroundNotes.splice(0).join('\n\n')}\n\nPoursuis la tâche en cours en tenant compte de ce résultat (vérifie, corrige ou conclus). S'il n'y a rien à faire, réponds en une phrase.`;
+			this.post({ type: 'busy', text: 'Tâche de fond terminée : Shilo reprend…' });
+			void this.ask(text, false);
+		}, 1_500);
 	}
 
 	/** Changes the permission mode (also used by the `shilo.cyclePermissionMode` command). */
@@ -553,6 +606,22 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 				await azureCredentials.clear();
 				this.post({ type: 'azureSaved', ok: true, text: 'Identifiants effacés : les variables d\'environnement s\'appliquent de nouveau.', fields: [] });
 				return this.azureChanged();
+			case 'backgroundCommand':
+				this.agentTools.detachForeground();
+				return;
+			case 'stopBackground':
+				if (typeof m.id === 'string') {
+					this.agentTools.background.stop(m.id);
+				}
+				return;
+			case 'backgroundLog':
+				if (typeof m.id === 'string') {
+					const log = this.agentTools.background.get(m.id)?.logFile;
+					if (log) {
+						void vscode.window.showTextDocument(vscode.Uri.file(log), { preview: true });
+					}
+				}
+				return;
 			case 'cancel':
 			case 'stop':
 				this.cancellation?.cancel();
@@ -2220,6 +2289,11 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 					// Only the reads whose output was just cut may be made again.
 					explore.forgetReads(new Set(messages.flatMap((message, i) => message !== before[i] && message.tool_call_id ? [message.tool_call_id] : [])));
 				}
+				if (this.backgroundNotes.length) {
+					const note: ChatMessage = { role: 'user', content: this.backgroundNotes.splice(0).join('\n\n') };
+					messages.push(note);
+					this.history.push(note);
+				}
 				if (this.guidance.length) {
 					const note: ChatMessage = { role: 'user', content: `Indication de l'utilisateur en cours de mission (à prendre en compte, la tâche continue) :\n${this.guidance.splice(0).join('\n')}` };
 					messages.push(note);
@@ -2435,6 +2509,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 			source.dispose();
 			this.cancellation = undefined;
 			this.saveSession();
+			this.scheduleBackgroundResume(); // a task that ended during the last step
 		}
 	}
 }

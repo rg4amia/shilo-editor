@@ -46,4 +46,6 @@ export const TOOL_META: Record<AgentToolName, ToolMeta> = {
 	use_skill: { icon: 'book', label: 'Compétence', kind: 'other', target: 'name' },
 	update_plan: { icon: 'checklist', label: 'Plan', kind: 'other', target: 'none' },
 	ask_user: { icon: 'lightbulb', label: 'Question', kind: 'other', target: 'none' },
+	task_output: { icon: 'terminal', label: 'Tâche de fond', kind: 'command', target: 'none' },
+	task_stop: { icon: 'terminal', label: 'Arrêt de tâche', kind: 'command', target: 'none' },
 };

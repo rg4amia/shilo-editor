@@ -9,7 +9,7 @@ import * as path from 'path';
 import type { ToolDefinition } from '../azureClient';
 import { BROWSER_ACTIONS, BROWSER_KEYS, parseBrowserSteps } from './browserSteps.ts';
 
-export type AgentToolName = 'create_document' | 'read_document' | 'graph_query' | 'use_skill' | 'find_files' | 'read_file' | 'list_dir' | 'search' | 'edit_file' | 'write_file' | 'run_command' | 'update_plan' | 'remember' | 'search_conversations' | 'db_query' | 'screenshot' | 'task' | 'browser' | 'ask_user';
+export type AgentToolName = 'create_document' | 'read_document' | 'graph_query' | 'use_skill' | 'find_files' | 'read_file' | 'list_dir' | 'search' | 'edit_file' | 'write_file' | 'run_command' | 'update_plan' | 'remember' | 'search_conversations' | 'db_query' | 'screenshot' | 'task' | 'browser' | 'ask_user' | 'task_output' | 'task_stop';
 
 /** Tools that change the workspace or run code require the user's approval. */
 export const APPROVAL_REQUIRED: ReadonlySet<AgentToolName> = new Set(['edit_file', 'write_file', 'run_command', 'create_document', 'browser']);
@@ -122,10 +122,19 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
 	fn('write_file', 'Crée ou remplace un fichier avec le contenu donné. Demande l\'accord de l\'utilisateur.', {
 		path: { type: 'string' }, content: { type: 'string' },
 	}, ['path', 'content']),
-	fn('run_command', 'Exécute une commande shell (zsh) à la racine du projet : tests, build, artisan, git… Enchaîne plusieurs commandes de lecture dans un seul appel (ls … && grep -n … && sed -n \'1,80p\' …) pour explorer en une étape. Les commandes qui ne font que lire s\'exécutent sans demande ; les autres demandent l\'accord de l\'utilisateur. Durée maximale 5 min.', {
+	fn('run_command', 'Exécute une commande shell (zsh) à la racine du projet : tests, build, artisan, git… Enchaîne plusieurs commandes de lecture dans un seul appel (ls … && grep -n … && sed -n \'1,80p\' …) pour explorer en une étape. Les commandes qui ne font que lire s\'exécutent sans demande ; les autres demandent l\'accord de l\'utilisateur. Au-delà de 5 min, la commande n\'est pas tuée : elle passe en tâche de fond. Pour un serveur (npm run dev, php artisan serve, flutter run), un watcher, ou une commande longue (suite de tests complète, build, génération) dont tu n\'as pas besoin du résultat immédiatement, mets run_in_background à true : tu reçois un identifiant (bg-1…), tu continues ton travail, et tu es prévenu automatiquement à la fin. N\'utilise jamais &, nohup ni sleep pour attendre.', {
 		command: { type: 'string' },
+		run_in_background: { type: 'boolean', description: 'Lancer en tâche de fond et rendre la main tout de suite (défaut false). Consulter ensuite avec task_output, arrêter avec task_stop.' },
 		description: { type: 'string', description: 'Ce que fait la commande, en quelques mots, affiché à l\'utilisateur (ex. « Routes, menu et champs date du calendrier »).' },
 	}, ['command']),
+	fn('task_output', 'Lit l\'état (en cours, terminée, code de sortie, durée) et les dernières lignes de sortie d\'une tâche de fond lancée par run_command avec run_in_background. wait_seconds attend la fin de la tâche (au plus 600 s) avant de répondre : utilise-le quand tu ne peux plus avancer sans son résultat, au lieu d\'appeler task_output en boucle.', {
+		id: { type: 'string', description: 'Identifiant de la tâche (ex. bg-1).' },
+		wait_seconds: { type: 'number', description: 'Attendre la fin de la tâche jusqu\'à ce nombre de secondes (0 par défaut, 600 au plus).' },
+		lines: { type: 'number', description: 'Nombre de dernières lignes de sortie (40 par défaut, 400 au plus).' },
+	}, ['id']),
+	fn('task_stop', 'Arrête une tâche de fond lancée par run_command avec run_in_background (et ses processus enfants), par exemple un serveur de développement devenu inutile.', {
+		id: { type: 'string', description: 'Identifiant de la tâche (ex. bg-1).' },
+	}, ['id']),
 	fn('remember', 'Enregistre dans la mémoire permanente du projet (.shilo/memory.md) un fait durable utile aux prochaines conversations : commande de build ou de test, architecture, convention, piège rencontré, préférence ou décision de l\'utilisateur. Une phrase courte et autonome par appel ; jamais de secret.', {
 		fact: { type: 'string', description: 'Le fait à retenir (une phrase).' },
 	}, ['fact']),
@@ -314,7 +323,7 @@ export type ParsedCall =
 
 const NAMES = new Set<string>(TOOL_DEFINITIONS.map(t => t.function.name));
 const STRING_ARGS: Record<AgentToolName, readonly string[]> = {
-	create_document: ['path', 'content'], read_document: ['path'], graph_query: ['query'], use_skill: ['name'], find_files: ['query'], read_file: ['path'], list_dir: ['path'], search: ['pattern'], edit_file: ['path', 'old_string', 'new_string'], write_file: ['path', 'content'], run_command: ['command'], update_plan: [], remember: ['fact'], search_conversations: ['query'], db_query: ['sql'], screenshot: ['url'], task: ['task'], browser: [], ask_user: [],
+	create_document: ['path', 'content'], read_document: ['path'], graph_query: ['query'], use_skill: ['name'], find_files: ['query'], read_file: ['path'], list_dir: ['path'], search: ['pattern'], edit_file: ['path', 'old_string', 'new_string'], write_file: ['path', 'content'], run_command: ['command'], update_plan: [], remember: ['fact'], search_conversations: ['query'], db_query: ['sql'], screenshot: ['url'], task: ['task'], browser: [], ask_user: [], task_output: ['id'], task_stop: ['id'],
 };
 
 export function parseToolCall(name: string, rawArguments: string): ParsedCall {

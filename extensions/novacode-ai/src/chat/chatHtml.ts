@@ -313,6 +313,25 @@ const STYLE = String.raw`
 	#askDock .actions { display: flex; gap: 6px; flex-wrap: wrap; }
 	#askDock .actions .primary { flex: 1; padding: 6px 10px; font-weight: 600; }
 	.msg.qform-summary { font-size: var(--shilo-font-size-sm); }
+	#bgDock { margin: 0 10px 6px; font-size: var(--shilo-font-size-sm); }
+	#bgDock > * + * { margin-top: 4px; }
+	#fgRow, .bg-item { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px 8px; border: 1px solid var(--shilo-border); border-radius: var(--shilo-radius-md); background: var(--vscode-editorWidget-background, var(--vscode-input-background)); }
+	#fgRow[hidden], #bgToggle[hidden], #bgList[hidden], #bgDock[hidden] { display: none; }
+	.bg-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+	.bg-name small { display: block; color: var(--shilo-fg-muted); font-family: var(--vscode-editor-font-family); overflow: hidden; text-overflow: ellipsis; }
+	.bg-time { flex: none; color: var(--shilo-fg-muted); font-variant-numeric: tabular-nums; }
+	.bg-btn { flex: none; padding: 2px 8px; border: 1px solid var(--shilo-border); border-radius: var(--shilo-radius-md); background: none; color: var(--vscode-textLink-foreground); font: inherit; cursor: pointer; }
+	.bg-btn:hover { background: var(--vscode-toolbar-hoverBackground); }
+	.bg-btn:focus-visible, #bgToggle:focus-visible { outline: 1px solid var(--shilo-focus); outline-offset: 1px; }
+	#bgToggle { display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border: 1px solid var(--shilo-border); border-radius: 12px; background: none; color: var(--vscode-descriptionForeground); font: inherit; cursor: pointer; }
+	#bgToggle:hover { color: var(--vscode-foreground); }
+	.bg-chev { display: inline-block; transition: transform var(--shilo-dur-fast) var(--shilo-ease-out); }
+	#bgToggle[aria-expanded="true"] .bg-chev { transform: rotate(90deg); }
+	.bg-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--shilo-fg-muted); }
+	.bg-dot.run { background: var(--shilo-accent); animation: pulse 1.2s ease-in-out infinite; }
+	.bg-dot.done { background: var(--vscode-testing-iconPassed, #3fb950); }
+	.bg-dot.failed { background: var(--vscode-errorForeground, #f85149); }
+	@media (prefers-reduced-motion: reduce) { .bg-dot.run { animation: none; } }
 	#composer { position: relative; margin: 0 10px 10px; border: 1px solid var(--vscode-input-border, var(--shilo-border)); border-radius: var(--shilo-radius-lg); background: var(--vscode-input-background); }
 	#composer::after { content: ''; position: absolute; inset: -1px; border: 1px solid var(--shilo-focus); border-radius: inherit; box-shadow: 0 0 0 3px var(--shilo-focus-ring); opacity: 0; pointer-events: none; transition: opacity var(--shilo-dur-fast) var(--shilo-ease-out); }
 	#composer:focus-within::after { opacity: 1; }
@@ -445,6 +464,11 @@ const BODY = String.raw`
 	<div id="env"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="3.5" width="11" height="7" rx="1"/><path d="M1 12.5h14"/></svg><span>Travailler en local</span><span class="muted" id="envName"></span></div>
 	<div id="approvalDock" role="alertdialog" aria-label="Autorisation requise" hidden></div>
 	<div id="askDock" role="form" aria-label="Questions de Shilo" hidden></div>
+	<div id="bgDock" aria-label="Tâches de fond" hidden>
+		<div id="fgRow" hidden><span class="bg-dot run" aria-hidden="true"></span><span class="bg-name" id="fgName"></span><span class="bg-time" id="fgTime"></span><button type="button" class="bg-btn" id="fgDetach" title="Laisser la commande tourner en tâche de fond : Shilo continue et sera prévenu à la fin">Passer en arrière-plan</button></div>
+		<button type="button" id="bgToggle" aria-expanded="false" hidden><span class="bg-dot" id="bgToggleDot" aria-hidden="true"></span><span id="bgCount"></span><span class="bg-chev" aria-hidden="true">›</span></button>
+		<div id="bgList" hidden></div>
+	</div>
 	<div id="composer">
 		<div id="popup" role="listbox" aria-label="Suggestions" hidden></div>
 		<textarea id="input" role="combobox" aria-autocomplete="list" aria-controls="popup" aria-expanded="false" aria-label="Message pour Shilo" placeholder="Que voulez-vous faire ?  (/ commandes, @ fichiers)"></textarea>
@@ -1912,6 +1936,71 @@ const SCRIPT = String.raw`
 		card.appendChild(actions); log.appendChild(card); scrollDown();
 	}
 
+	// ---------- background tasks (dock above the composer) ----------
+	const bgDock = document.getElementById('bgDock');
+	const fgRow = document.getElementById('fgRow');
+	const fgName = document.getElementById('fgName');
+	const fgTime = document.getElementById('fgTime');
+	const bgToggle = document.getElementById('bgToggle');
+	const bgList = document.getElementById('bgList');
+	let bgTasks = [];
+	let fgStarted = 0;
+	let bgTimer = 0;
+	function fmtDuration(ms) {
+		const s = Math.max(0, Math.round(ms / 1000));
+		if (s < 60) { return s + ' s'; }
+		const min = Math.floor(s / 60);
+		if (min < 60) { return min + ' min ' + String(s % 60).padStart(2, '0') + ' s'; }
+		return Math.floor(min / 60) + ' h ' + String(min % 60).padStart(2, '0') + ' min';
+	}
+	function bgTick() {
+		const now = Date.now();
+		if (fgStarted) { fgTime.textContent = fmtDuration(now - fgStarted); }
+		for (const el of bgList.querySelectorAll('[data-started]')) {
+			const end = Number(el.dataset.ended) || now;
+			el.textContent = fmtDuration(end - Number(el.dataset.started));
+		}
+		const running = fgStarted || bgTasks.some((t) => t.state === 'running');
+		if (!running && bgTimer) { clearInterval(bgTimer); bgTimer = 0; }
+		if (running && !bgTimer) { bgTimer = setInterval(bgTick, 1000); }
+	}
+	function renderBackground() {
+		const running = bgTasks.filter((t) => t.state === 'running').length;
+		bgToggle.hidden = bgTasks.length === 0;
+		document.getElementById('bgCount').textContent = running
+			? running + (running > 1 ? ' tâches de fond en cours' : ' tâche de fond en cours') + (bgTasks.length > running ? ' · ' + (bgTasks.length - running) + ' terminée(s)' : '')
+			: bgTasks.length + (bgTasks.length > 1 ? ' tâches de fond terminées' : ' tâche de fond terminée');
+		document.getElementById('bgToggleDot').className = 'bg-dot' + (running ? ' run' : '');
+		bgList.replaceChildren();
+		for (const t of bgTasks) {
+			const row = document.createElement('div'); row.className = 'bg-item';
+			const dot = document.createElement('span'); dot.className = 'bg-dot ' + (t.state === 'running' ? 'run' : t.state === 'done' ? 'done' : t.state === 'failed' ? 'failed' : '');
+			dot.title = t.state === 'running' ? 'En cours' : t.state === 'done' ? 'Terminée (code 0)' : t.state === 'failed' ? 'Échec (code ' + t.exitCode + ')' : 'Arrêtée';
+			const name = document.createElement('span'); name.className = 'bg-name'; name.title = t.command;
+			name.textContent = t.id + ' · ' + t.description;
+			const cmd = document.createElement('small'); cmd.textContent = t.command; name.appendChild(cmd);
+			const time = document.createElement('span'); time.className = 'bg-time'; time.dataset.started = String(t.startedAt);
+			if (t.endedAt) { time.dataset.ended = String(t.endedAt); }
+			row.append(dot, name, time);
+			if (t.logFile) { row.appendChild(button('Journal', 'Ouvrir la sortie complète dans l’éditeur', () => vscode.postMessage({ type: 'backgroundLog', id: t.id }), 'bg-btn')); }
+			if (t.state === 'running') { row.appendChild(button('Arrêter', 'Arrêter cette tâche et ses processus', () => vscode.postMessage({ type: 'stopBackground', id: t.id }), 'bg-btn')); }
+			bgList.appendChild(row);
+		}
+		bgList.hidden = bgTasks.length === 0 || bgToggle.getAttribute('aria-expanded') !== 'true';
+		bgDock.hidden = fgRow.hidden && bgTasks.length === 0;
+		bgTick();
+	}
+	bgToggle.addEventListener('click', () => {
+		const open = bgToggle.getAttribute('aria-expanded') !== 'true';
+		bgToggle.setAttribute('aria-expanded', String(open)); renderBackground();
+	});
+	document.getElementById('fgDetach').addEventListener('click', () => { vscode.postMessage({ type: 'backgroundCommand' }); });
+	function setForeground(text) {
+		fgRow.hidden = !text; fgStarted = text ? Date.now() : 0;
+		fgName.textContent = text || ''; fgTime.textContent = text ? '0 s' : '';
+		renderBackground();
+	}
+
 	window.addEventListener('message', (event) => {
 		const m = event.data;
 		if (!m || typeof m.type !== 'string') { return; }
@@ -1920,6 +2009,10 @@ const SCRIPT = String.raw`
 				if (m.event && m.event.type === 'mission.started') { setCockpitActive(true); }
 				if (cockpit) { cockpit.dispatch(m.event); } else if (cockpitQueue.length < 5000) { cockpitQueue.push(m.event); }
 				break;
+			case 'backgroundTasks':
+				bgTasks = Array.isArray(m.items) ? m.items : [];
+				renderBackground(); break;
+			case 'foregroundCommand': setForeground(String(m.text || '')); break;
 			case 'cockpitSpeed': if (cockpit) { cockpit.setSpeed(Number(m.value) || 1); } break;
 			case 'delta':
 				if (cockpitActive) { break; }

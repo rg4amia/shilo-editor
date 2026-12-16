@@ -15,6 +15,7 @@
 	"config.offlineWaitMinutes": "Durée maximale (en minutes) pendant laquelle une tâche attend le retour du réseau après une coupure, sans perdre le travail en cours, avant d'abandonner. 0 = pas d'attente.",
 	"config.followUps": "Après chaque réponse, propose des actions de suite sous forme de boutons (un court appel supplémentaire au modèle).",
 	"config.autoSkills": "Détecte les compétences utiles d'après la demande (nom cité ou mots-clés proches de leur description) et injecte leurs instructions dans le message, sans attendre que le modèle appelle `use_skill`.",
+	"config.backgroundAutoResume": "Quand une tâche de fond lancée par Shilo (serveur, build, tests longs) se termine alors qu'il ne travaille pas, Shilo reprend de lui-même pour exploiter le résultat. Désactivé : il en est informé à votre prochain message.",
 	"config.autoVerify": "Après ses modifications, Shilo vérifie les fichiers changés (erreurs de l'éditeur, `php -l`) et corrige lui-même les erreurs détectées (2 passes maximum).",
 	"config.maxAgentSteps": "Nombre maximal d'étapes d'outils par message avant que Shilo s'arrête et propose « Continuer ». `0` (par défaut) : aucune limite, Shilo travaille jusqu'à la fin de la tâche ou jusqu'à ce que vous l'arrêtiez (■ ou Échap).",
 	"config.maxParallelAgents": "Nombre maximal de sous-agents (`explore`, `worker`…) qui tournent en même temps. Les suivants attendent leur tour. Plus bas si Azure renvoie souvent HTTP 429.",

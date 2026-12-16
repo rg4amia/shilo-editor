@@ -29,6 +29,7 @@ export function activate(context: vscode.ExtensionContext): void {
 	const proposed = new ProposedContentProvider();
 	const chat = new ShiloChatViewProvider(tools, workspaceIndex, vscode.Uri.joinPath(context.extensionUri, 'skills').fsPath, context.workspaceState, context.globalState, proposed, vscode.Uri.joinPath(context.globalStorageUri, 'browser').fsPath, context.secrets, vscode.Uri.joinPath(context.globalStorageUri, 'snapshots').fsPath);
 	chat.setExtensionUri(context.extensionUri);
+	context.subscriptions.push({ dispose: () => chat.stopBackgroundTasks() });
 	const models = new AzureModelProvider();
 	chat.onAzureChanged = () => models.notifyChanged();
 	// Credentials typed in the settings panel (key in the OS keychain) override the environment once loaded.

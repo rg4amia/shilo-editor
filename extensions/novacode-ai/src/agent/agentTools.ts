@@ -15,7 +15,8 @@ import { isSensitivePath } from '../chat/contextBuilder';
 import type { FileIndex } from '../index/fileIndex';
 import { discoverSkills, loadSkillBody, SkillMetadata } from '../skills/skillLoader';
 import { pathExists } from '../fsAsync';
-import { findBinary, run, ToolManager } from '../tools/toolManager';
+import { buildPath, findBinary, run, ToolManager } from '../tools/toolManager';
+import { BackgroundTasks, formatDuration, tail, trailingAmpersand } from './backgroundTasks';
 import { BrowserSession, type BrowserCredentials } from './browserSession';
 import { evaluateCommand, mergeCommandRules, type CommandRule } from './commandRules';
 import { applyRanges, findEditRanges, matchLineEndings } from './editMatch';
@@ -105,6 +106,14 @@ export class AgentToolRunner {
 	private folderInstructionsSeen = new Set<string>();
 	/** Content of each file before the first change of the current turn (undefined: did not exist). */
 	private checkpoint = new Map<string, Buffer | undefined>();
+	/** Commands running in the background (dev servers, long builds…), shared with the panel. */
+	readonly background = new BackgroundTasks();
+	/** Conversation the next background task belongs to (its end is reported there). */
+	private sessionId: () => string = () => '';
+	/** Resolvers of the foreground commands being waited for: calling one moves its command to the background. */
+	private readonly foregroundWaits = new Set<() => void>();
+	/** Told when a foreground command starts or stops, so the panel offers « Passer en arrière-plan ». */
+	private foregroundListener: ((command: string | undefined) => void) | undefined;
 	/** Folders outside the project named by the user in this conversation: readable, never writable. */
 	private readonly readFolders = new Set<string>();
 
@@ -236,6 +245,19 @@ export class AgentToolRunner {
 			}
 		}
 		return [...this.readFolders];
+	}
+
+	/** Conversation of the tasks started from now on, and listener of the running foreground command. */
+	setSession(sessionId: () => string, onForeground?: (command: string | undefined) => void): void {
+		this.sessionId = sessionId;
+		this.foregroundListener = onForeground;
+	}
+
+	/** Moves the foreground commands being waited for to the background (button of the panel). Returns whether there was one. */
+	detachForeground(): boolean {
+		const waits = [...this.foregroundWaits];
+		waits.forEach(resolve => resolve());
+		return waits.length > 0;
 	}
 
 	/** One line per available skill, for the system prompt (metadata only). */
@@ -372,6 +394,15 @@ export class AgentToolRunner {
 				case 'update_plan': return { ok: true, label: 'Plan mis à jour', result: 'Plan affiché à l\'utilisateur.' };
 				case 'ask_user': return { ok: false, label: 'Question indisponible', result: 'ask_user n\'est disponible que pour l\'agent principal.' };
 				case 'remember': return await this.rememberFact(root, text('fact'));
+				case 'task_output': return await this.taskOutput(text('id').trim(), a.wait_seconds, a.lines, token);
+				case 'task_stop': {
+					const id = text('id').trim();
+					const stopped = this.background.stop(id);
+					if (stopped) {
+						await this.background.wait(id, 4_000);
+					}
+					return { ok: stopped, label: stopped ? `Tâche ${id} arrêtée` : `Tâche ${id} non arrêtée`, result: stopped ? this.background.describe(id, 10) : `${this.background.get(id) ? 'La tâche n\'était plus en cours.' : ''}\n${this.background.describe(id, 10)}`.trim() };
+				}
 				case 'search_conversations': {
 					const found = this.searchConversations(text('query'));
 					return { ok: true, label: `Conversations passées : ${text('query').slice(0, 60)}`, result: truncateOutput(found) };
@@ -394,7 +425,7 @@ export class AgentToolRunner {
 						return { ok: false, label: 'Annulé', result: 'Erreur : annulé.' };
 					}
 					if (call.name === 'run_command') {
-						return await this.runCommand(root, text('command'), typeof a.description === 'string' ? a.description : undefined);
+						return await this.runCommand(root, text('command'), typeof a.description === 'string' ? a.description : undefined, a.run_in_background === true, token);
 					}
 					if (call.name === 'create_document') {
 						return await this.createDocument(root, text('path'), text('content'));
@@ -678,7 +709,7 @@ export class AgentToolRunner {
 		return mergeCommandRules(inspected?.globalValue, [inspected?.workspaceValue, inspected?.workspaceFolderValue]);
 	}
 
-	private async runCommand(root: string, command: string, description?: string): Promise<ToolOutcome> {
+	private async runCommand(root: string, command: string, description?: string, background = false, token?: vscode.CancellationToken): Promise<ToolOutcome> {
 		const evaluated = evaluateCommand(command, this.commandRules(), [...this.sessionCommandPatterns]);
 		// A command that only reads (grep, sed -n, cat, ls…, chained or piped) runs without asking, unless a rule denies it.
 		const decision = evaluated.effect === 'ask' && isReadOnlyCommand(command) ? { effect: 'allow' as const } : evaluated;
@@ -690,10 +721,76 @@ export class AgentToolRunner {
 		if (decision.effect === 'ask' && !await this.approve('run_command', 'Exécuter cette commande ?', command.slice(0, 1000), undefined, remember)) {
 			return { ok: false, label: 'Commande refusée', result: 'L\'utilisateur a refusé la commande.' };
 		}
-		const result = await run('/bin/zsh', ['-lc', command], { cwd: root, timeoutMs: /\/claude-ui\/claude-ui\.sh\b/.test(command) ? CLAUDE_UI_TIMEOUT_MS : COMMAND_TIMEOUT_MS });
-		const output = await this.fitOutput(root, `${result.stdout}${result.stderr ? `\n[stderr]\n${result.stderr}` : ''}`.trim() || '(aucune sortie)');
+		const label = description?.trim() ? description.trim().slice(0, 80) : `Commande : ${command.slice(0, 60)}`;
+		// `cmd &` would keep the output pipe open: run it as a background task instead.
+		const stripped = trailingAmpersand(command);
+		const shell = stripped ?? command;
+		const task = this.background.start(shell, {
+			cwd: root,
+			description: label,
+			sessionId: this.sessionId(),
+			logDir: path.join(root, TOOL_OUTPUT_DIR, 'background'),
+			env: { ...process.env, PATH: buildPath(process.env.PATH), NO_COLOR: '1', HOMEBREW_NO_AUTO_UPDATE: '1' },
+		});
+		if (background || stripped) {
+			this.background.detach(task.id);
+			// A few seconds of output: a server that fails at once (port taken, missing script) is seen right away.
+			const ended = await this.background.wait(task.id, 3_000);
+			const info = this.background.get(task.id);
+			if (ended && info) {
+				return { ok: info.exitCode === 0, label: `${label} (tâche ${task.id} déjà terminée)`, result: this.background.describe(task.id, 60) };
+			}
+			const first = tail(this.background.output(task.id) ?? '', 15);
+			return { ok: true, label: `${label} — tâche de fond ${task.id}`, result: `Lancée en tâche de fond : ${task.id}. Continue ton travail sans attendre ni sonder en boucle : tu seras prévenu automatiquement quand elle se terminera. task_output (avec wait_seconds si tu as besoin du résultat pour continuer) donne l'état et la sortie, task_stop l'arrête.${first ? `\nPremières lignes :\n${first}` : ''}` };
+		}
+		let detachRequested!: () => void;
+		const detached = new Promise<void>(resolve => { detachRequested = resolve; });
+		const cancelled = new Promise<void>(resolve => token?.onCancellationRequested(() => resolve()));
+		this.foregroundWaits.add(detachRequested);
+		this.foregroundListener?.(label);
+		let reason: 'ended' | 'user' | 'time' | 'cancel';
+		try {
+			const limit = /\/claude-ui\/claude-ui\.sh\b/.test(command) ? CLAUDE_UI_TIMEOUT_MS : COMMAND_TIMEOUT_MS;
+			let byUser = false;
+			let byCancel = false;
+			const ended = await this.background.wait(task.id, limit, Promise.race([detached.then(() => { byUser = true; }), cancelled.then(() => { byCancel = true; })]));
+			reason = ended ? 'ended' : byCancel ? 'cancel' : byUser ? 'user' : 'time';
+		} finally {
+			this.foregroundWaits.delete(detachRequested);
+			this.foregroundListener?.(undefined);
+		}
+		if (reason === 'cancel') {
+			this.background.stop(task.id);
+			this.background.discard(task.id);
+			return { ok: false, label: 'Commande annulée', result: 'Erreur : commande arrêtée (tour annulé par l\'utilisateur).' };
+		}
+		if (reason !== 'ended') {
+			this.background.detach(task.id);
+			const why = reason === 'user' ? 'l\'utilisateur l\'a passée en arrière-plan' : `elle dépasse ${formatDuration(Date.now() - task.startedAt)}`;
+			return { ok: true, label: `${label} — passée en tâche de fond ${task.id}`, result: `La commande n'est pas terminée (${why}) : elle continue en tâche de fond ${task.id}. Poursuis le reste du travail ; tu seras prévenu automatiquement à la fin (task_output avec wait_seconds si tu ne peux plus avancer sans son résultat).\n\n${this.background.describe(task.id, 30)}` };
+		}
+		const info = this.background.get(task.id);
+		const raw = this.background.output(task.id) ?? '';
+		this.background.discard(task.id);
+		const ok = info?.exitCode === 0;
+		const output = await this.fitOutput(root, raw.trim() || '(aucune sortie)');
 		this.lastCommandOutput = { command, output };
-		return { ok: result.ok, label: description?.trim() ? description.trim().slice(0, 80) : `Commande : ${command.slice(0, 60)}`, result: `${result.ok ? 'Succès' : 'Échec'}\n${output}` };
+		return { ok, label, result: `${ok ? 'Succès' : `Échec (code ${info?.exitCode ?? '?'})`}\n${output}` };
+	}
+
+	/** State and last lines of a background task, optionally after waiting for its end. */
+	private async taskOutput(id: string, waitSeconds: unknown, lines: unknown, token?: vscode.CancellationToken): Promise<ToolOutcome> {
+		const info = this.background.get(id);
+		if (!info) {
+			return { ok: false, label: `Tâche inconnue : ${id.slice(0, 20)}`, result: this.background.describe(id) };
+		}
+		const wait = typeof waitSeconds === 'number' && waitSeconds > 0 ? Math.min(waitSeconds, 600) * 1000 : 0;
+		if (wait && info.state === 'running') {
+			await this.background.wait(id, wait, new Promise<void>(resolve => token?.onCancellationRequested(() => resolve())));
+		}
+		const count = typeof lines === 'number' && lines > 0 ? Math.min(Math.round(lines), 400) : 40;
+		const state = this.background.get(id)?.state;
+		return { ok: state !== 'failed', label: `Tâche ${id} : ${state === 'running' ? 'en cours' : state === 'done' ? 'terminée' : state === 'stopped' ? 'arrêtée' : 'échec'}`, result: this.background.describe(id, count) };
 	}
 
 	private async dbQuery(root: string, sql: string): Promise<ToolOutcome> {
