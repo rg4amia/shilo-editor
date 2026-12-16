@@ -35,3 +35,23 @@ export function recoveryMessage(hiccup: ModelHiccup): string {
 			return '[Système] Ta dernière réponse était vide. Si la tâche est terminée, résume ce qui a été fait ; sinon, appelle l\'outil qu\'il faut pour continuer.';
 	}
 }
+
+/** Deployments that accept `reasoning_effort` (o-series, gpt-5 family); others would refuse the parameter. */
+export function isReasoningDeployment(deployment: string): boolean {
+	return /^(?:o\d|gpt-5)/i.test(deployment.trim());
+}
+
+/**
+ * Effort sent to the service. An explicit choice of the user always wins. With « default », a reasoning deployment
+ * thinks a little on the first round of a turn (understanding the task, planning) and stays quick on the following
+ * tool rounds; a deployment without reasoning gets no parameter at all.
+ */
+export function resolveEffort(chosen: string, deployment: string, firstRound: boolean): 'minimal' | 'low' | 'medium' | 'high' | undefined {
+	if (chosen === 'minimal' || chosen === 'low' || chosen === 'medium' || chosen === 'high') {
+		return chosen;
+	}
+	if (!isReasoningDeployment(deployment)) {
+		return undefined;
+	}
+	return firstRound ? 'medium' : 'low';
+}

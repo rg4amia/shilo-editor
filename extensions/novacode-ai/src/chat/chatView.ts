@@ -15,8 +15,8 @@ import type { WorkspaceIndex } from '../index/workspaceIndex';
 import { AgentToolRunner, ApprovalChoice, ApprovalRequest, ProposedContentProvider, ToolOutcome } from '../agent/agentTools';
 import { LOOP_STOP, LOOP_THRESHOLD, LoopGuard, loopMessage } from '../agent/loopGuard';
 import { DEFAULT_EXPLORE_BUDGET, ExploreBudget } from '../agent/exploreBudget';
-import { MAX_RECOVERY_ROUNDS, detectHiccup, recoveryMessage } from '../agent/modelGuards';
-import { NO_ACTION_PROMPT, endsWithOffer, goAheadMessage, isGoAhead } from '../agent/goAhead';
+import { MAX_RECOVERY_ROUNDS, detectHiccup, recoveryMessage, resolveEffort } from '../agent/modelGuards';
+import { ANNOUNCED_NOT_DONE_PROMPT, NO_ACTION_PROMPT, announcesAction, endsWithOffer, goAheadMessage, isGoAhead } from '../agent/goAhead';
 import { earlierTurns } from './earlierTurns';
 import { Snapshots, snapshotGitDir } from '../agent/snapshots';
 import { AGENT_DIRS, EXPLORE_AGENT, SubAgent, subAgentNeedsApproval, subAgentSystemPrompt, subAgentTools, subAgentsSummary, toSubAgents } from '../agent/agentDefs';
@@ -2257,7 +2257,6 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 				base[at] = { role: 'user', content: turnContent };
 			}
 			let messages: ChatMessage[] = [{ role: 'system', content: system }, ...base];
-			const reasoningEffort = this.effort === 'default' ? undefined : this.effort;
 			const maxSteps = this.maxAgentSteps();
 			let verifyRounds = 0;
 			let gateRounds = 0;
@@ -2280,6 +2279,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 			let report = '';
 			await this.postHarness(false);
 			let recoveryRounds = 0;
+			let announceNudged = false;
 			for (let step = 0; step < maxSteps; step++) {
 				let calls: readonly ToolCall[] = [];
 				let finishReason: string | undefined;
@@ -2307,7 +2307,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 					reply = '';
 					calls = [];
 					finishReason = undefined;
-					for await (const event of streamChatEvents(config, messages, { token: source.token, tools: toolsForMode(this.mode), reasoningEffort, idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS })) {
+					for await (const event of streamChatEvents(config, messages, { token: source.token, tools: toolsForMode(this.mode), reasoningEffort: resolveEffort(this.effort, config.deployment, step === 0), idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS })) {
 						if (event.type === 'text') {
 							reply += event.text;
 							this.post({ type: 'delta', text: event.text });
@@ -2350,6 +2350,14 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 						this.trace({ stage: 'gate', name: 'action', ok: false, detail: 'validation sans écriture' });
 						this.post({ type: 'notice', text: 'Plan validé mais rien n\'a encore été écrit : Shilo passe à l\'exécution…', transient: true });
 						messages.push(assistant, { role: 'user', content: NO_ACTION_PROMPT });
+						continue;
+					}
+					// A reply that only announces an action (« Je vais corriger… ») is sent back to do it, once.
+					if (!announceNudged && (this.mode === 'ask' || this.mode === 'acceptEdits' || this.mode === 'full') && announcesAction(reply)) {
+						announceNudged = true;
+						this.trace({ stage: 'gate', name: 'announce', ok: false, detail: 'action annoncée sans outil' });
+						this.post({ type: 'notice', text: 'Action annoncée mais non exécutée : Shilo relance le modèle…', transient: true });
+						messages.push(assistant, { role: 'user', content: ANNOUNCED_NOT_DONE_PROMPT });
 						continue;
 					}
 					// Harness gate: a project run cannot stop while tasks remain unchecked in tasks.md.

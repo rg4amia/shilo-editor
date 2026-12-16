@@ -63,3 +63,18 @@ export function goAheadMessage(typed: string, previousReply: string): string {
 
 /** Sent once when a validated turn ends without having written anything. */
 export const NO_ACTION_PROMPT = '[Exécution attendue] L\'utilisateur a validé ta proposition mais tu n\'as encore rien écrit dans le projet. Ne refais pas de plan : commence l\'implémentation maintenant avec edit_file ou write_file. Si un blocage réel t\'en empêche (accord nécessaire pour installer un paquet, information manquante), pose la question avec ask_user au lieu de répondre en texte.';
+
+/** Last paragraph of a reply that says what the agent is about to do (« Je vais modifier… », « Let me fix… ») without asking anything. */
+const ANNOUNCES_ACTION = /^(?:(?:maintenant|ensuite|donc|alors|ok|d'accord|parfait|bien)[\s,:-]+)?(?:je vais|je m'en occupe|je commence|je procede|je passe a|je lance|j'applique|je corrige|je modifie|je cree|j'ecris|je mets a jour|on va|let me|i'll|i will|i'm going to)\b/u;
+
+/**
+ * Whether a reply ends by announcing an action instead of doing it. Small models often write « Je vais corriger le
+ * fichier » and stop; with no tool call the turn would end with nothing done.
+ */
+export function announcesAction(reply: string): boolean {
+	const last = normalize(lastParagraph(reply));
+	return last.length > 0 && !last.includes('?') && ANNOUNCES_ACTION.test(last);
+}
+
+/** Sent once when a reply announced an action without making any tool call. */
+export const ANNOUNCED_NOT_DONE_PROMPT = '[Exécution attendue] Tu viens d\'annoncer une action mais tu n\'as appelé aucun outil, donc rien n\'a été fait. Fais-la maintenant avec l\'outil adapté (read_file, edit_file, write_file, run_command…). Si la tâche est en réalité terminée, dis-le clairement sans annoncer de nouvelle action.';
