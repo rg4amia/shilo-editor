@@ -95,7 +95,11 @@ export class BackgroundTasks {
 	private readonly changeListeners = new Set<(tasks: readonly BackgroundTaskInfo[]) => void>();
 	private readonly endListeners = new Set<(task: BackgroundTaskInfo, output: string) => void>();
 
-	constructor(private readonly now: () => number = Date.now) { }
+	private readonly now: () => number;
+
+	constructor(now: () => number = Date.now) {
+		this.now = now;
+	}
 
 	/** Called on every start, output-free change and end (for the panel). */
 	onChange(listener: (tasks: readonly BackgroundTaskInfo[]) => void): () => void {
