@@ -93,3 +93,44 @@ export function applyRanges(content: string, ranges: readonly EditRange[], repla
 	}
 	return result + content.slice(cursor);
 }
+
+/** Words of a line, lower-cased: what two almost-identical lines share even when indentation or punctuation differ. */
+function tokens(line: string): Set<string> {
+	return new Set(normalizeForMatch(line).toLowerCase().split(/[^\p{L}\p{N}_$]+/u).filter(Boolean));
+}
+
+/**
+ * The lines of `content` that look most like the first meaningful line of `oldText`, numbered, so a model whose
+ * `old_string` matched nothing can copy the real text. Undefined when nothing looks alike.
+ */
+export function closestSnippet(content: string, oldText: string, context = 2): string | undefined {
+	const wanted = oldText.split('\n').map(line => line.trim()).find(line => line.length > 2);
+	if (!wanted) {
+		return undefined;
+	}
+	const wantedTokens = tokens(wanted);
+	if (wantedTokens.size === 0) {
+		return undefined;
+	}
+	const lines = content.split('\n');
+	let bestAt = -1;
+	let bestScore = 0;
+	lines.forEach((line, i) => {
+		const lineTokens = tokens(line);
+		let shared = 0;
+		for (const token of wantedTokens) {
+			shared += lineTokens.has(token) ? 1 : 0;
+		}
+		const score = shared / Math.max(wantedTokens.size, lineTokens.size);
+		if (score > bestScore) {
+			bestScore = score;
+			bestAt = i;
+		}
+	});
+	if (bestAt < 0 || bestScore < 0.5) {
+		return undefined;
+	}
+	const from = Math.max(0, bestAt - context);
+	const to = Math.min(lines.length, bestAt + context + 1);
+	return lines.slice(from, to).map((line, i) => `${from + i + 1}\t${line.replace(/\r$/, '').slice(0, 200)}`).join('\n');
+}

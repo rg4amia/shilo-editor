@@ -28,7 +28,11 @@ export interface ChatMessage {
 	readonly tool_call_id?: string;
 }
 
-export type ChatEvent = { readonly type: 'text'; readonly text: string } | { readonly type: 'toolCalls'; readonly calls: readonly ToolCall[] };
+export type ChatEvent =
+	| { readonly type: 'text'; readonly text: string }
+	| { readonly type: 'toolCalls'; readonly calls: readonly ToolCall[] }
+	/** Why the model stopped (`stop`, `tool_calls`, `length`, `content_filter`); sent last, only when the service reports it. */
+	| { readonly type: 'finish'; readonly reason: string };
 
 /** Structurally compatible with `vscode.CancellationToken`. */
 export interface CancellationLike {
@@ -164,6 +168,7 @@ export async function* streamChat(config: AzureConfig, messages: readonly ChatMe
 /** Streams text deltas and, at the end, the tool calls requested by the model (if any). */
 export async function* streamChatEvents(config: AzureConfig, messages: readonly ChatMessage[], options: StreamOptions = {}): AsyncGenerator<ChatEvent> {
 	const pendingCalls = new Map<number, { id: string; name: string; arguments: string }>();
+	let finishReason: string | undefined;
 	const doFetch = options.fetch ?? fetch;
 	const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
 	const maxChars = options.maxResponseChars ?? DEFAULT_MAX_RESPONSE_CHARS;
@@ -243,11 +248,15 @@ export async function* streamChatEvents(config: AzureConfig, messages: readonly 
 						done = true;
 						break;
 					}
-					let event: { choices?: { delta?: { content?: unknown; tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[] } }[] };
+					let event: { choices?: { finish_reason?: unknown; delta?: { content?: unknown; tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[] } }[] };
 					try {
 						event = JSON.parse(data);
 					} catch {
 						throw new AzureOpenAIError('protocol', 'Événement de flux Azure OpenAI illisible.');
+					}
+					const reason = event.choices?.[0]?.finish_reason;
+					if (typeof reason === 'string' && SAFE_CODE.test(reason)) {
+						finishReason = reason;
 					}
 					// Some chunks carry no choices (e.g. content-filter metadata): skip them.
 					for (const fragment of event.choices?.[0]?.delta?.tool_calls ?? []) {
@@ -273,6 +282,9 @@ export async function* streamChatEvents(config: AzureConfig, messages: readonly 
 			}
 			if (pendingCalls.size > 0) {
 				yield { type: 'toolCalls', calls: [...pendingCalls.entries()].sort((a, b) => a[0] - b[0]).map(([, call]) => ({ id: call.id, name: call.name, arguments: call.arguments })) };
+			}
+			if (finishReason) {
+				yield { type: 'finish', reason: finishReason };
 			}
 		} catch (error) {
 			return fail(error);

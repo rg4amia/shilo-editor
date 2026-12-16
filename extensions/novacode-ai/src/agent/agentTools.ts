@@ -19,7 +19,7 @@ import { buildPath, findBinary, run, ToolManager } from '../tools/toolManager';
 import { BackgroundTasks, formatDuration, tail, trailingAmpersand } from './backgroundTasks';
 import { BrowserSession, type BrowserCredentials } from './browserSession';
 import { evaluateCommand, mergeCommandRules, type CommandRule } from './commandRules';
-import { applyRanges, findEditRanges, matchLineEndings } from './editMatch';
+import { applyRanges, closestSnippet, findEditRanges, matchLineEndings } from './editMatch';
 import { TOOL_OUTPUT_DIR, overflowPreview, saveToolOutput } from './toolOutput';
 import { isTracePath } from '../harness/trace';
 import { newFolderInstructions } from './folderInstructions';
@@ -665,7 +665,8 @@ export class AgentToolRunner {
 		const content = document.getText();
 		const found = findEditRanges(content, oldText);
 		if (!found) {
-			return { ok: false, label: `Modification impossible : ${rel}`, result: 'Erreur : old_string est introuvable, même en ignorant les espaces de fin de ligne et les caractères typographiques. Relisez le fichier avec read_file (offset/limit) et copiez le texte exact.' };
+			const hint = closestSnippet(content, oldText);
+			return { ok: false, label: `Modification impossible : ${rel}`, result: 'Erreur : old_string est introuvable, même en ignorant les espaces de fin de ligne et les caractères typographiques. Relisez le fichier avec read_file (offset/limit) et copiez le texte exact.' + (hint ? `\nLignes les plus proches dans le fichier (numéro, tabulation, texte) :\n${hint}` : '') };
 		}
 		if (found.ranges.length > 1 && !replaceAll) {
 			return { ok: false, label: `Modification ambiguë : ${rel}`, result: `Erreur : old_string apparaît ${found.ranges.length} fois. Ajoutez des lignes de contexte pour le rendre unique, ou passez replace_all: true pour tout remplacer.` };

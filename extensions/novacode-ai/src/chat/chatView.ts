@@ -15,6 +15,7 @@ import type { WorkspaceIndex } from '../index/workspaceIndex';
 import { AgentToolRunner, ApprovalChoice, ApprovalRequest, ProposedContentProvider, ToolOutcome } from '../agent/agentTools';
 import { LOOP_STOP, LOOP_THRESHOLD, LoopGuard, loopMessage } from '../agent/loopGuard';
 import { DEFAULT_EXPLORE_BUDGET, ExploreBudget } from '../agent/exploreBudget';
+import { MAX_RECOVERY_ROUNDS, detectHiccup, recoveryMessage } from '../agent/modelGuards';
 import { NO_ACTION_PROMPT, endsWithOffer, goAheadMessage, isGoAhead } from '../agent/goAhead';
 import { earlierTurns } from './earlierTurns';
 import { Snapshots, snapshotGitDir } from '../agent/snapshots';
@@ -1863,7 +1864,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 				for await (const event of streamChatEvents(config, messages, { token, tools, idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS })) {
 					if (event.type === 'text') {
 						reply += event.text;
-					} else {
+					} else if (event.type === 'toolCalls') {
 						calls = event.calls;
 					}
 				}
@@ -2278,8 +2279,10 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 			/** The answer written before an automatic round (checks, tasks gate, plan sync): the final reply only adds to it. */
 			let report = '';
 			await this.postHarness(false);
+			let recoveryRounds = 0;
 			for (let step = 0; step < maxSteps; step++) {
 				let calls: readonly ToolCall[] = [];
+				let finishReason: string | undefined;
 				reply = '';
 				// Each round re-sends the whole conversation: old tool outputs are cut early so requests stay small
 				// (faster answers, fewer timeouts). The model already used them; it can re-run a call if needed.
@@ -2303,15 +2306,27 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 				await this.withRetries(config, async () => {
 					reply = '';
 					calls = [];
+					finishReason = undefined;
 					for await (const event of streamChatEvents(config, messages, { token: source.token, tools: toolsForMode(this.mode), reasoningEffort, idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS })) {
 						if (event.type === 'text') {
 							reply += event.text;
 							this.post({ type: 'delta', text: event.text });
-						} else {
+						} else if (event.type === 'toolCalls') {
 							calls = event.calls;
+						} else {
+							finishReason = event.reason;
 						}
 					}
 				}, source.token);
+				// A cut-off, filtered or empty answer is not acted on: the model is asked to redo it (bounded).
+				const hiccup = detectHiccup(finishReason, reply, calls.length);
+				if (hiccup && recoveryRounds < MAX_RECOVERY_ROUNDS) {
+					recoveryRounds++;
+					this.trace({ stage: 'gate', name: `model:${hiccup}`, ok: false, detail: `finish=${finishReason ?? '-'}` });
+					this.post({ type: 'notice', text: hiccup === 'truncated' ? 'Réponse coupée : Shilo relance en plus petit…' : hiccup === 'empty' ? 'Réponse vide : Shilo relance le modèle…' : 'Réponse filtrée : Shilo reformule…', transient: true });
+					messages.push({ role: 'assistant', content: reply || '(réponse interrompue)' }, { role: 'user', content: recoveryMessage(hiccup) });
+					continue;
+				}
 				const assistant: ChatMessage = calls.length
 					? { role: 'assistant', content: reply || null, tool_calls: calls.map(c => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.arguments } })) }
 					: { role: 'assistant', content: reply };
