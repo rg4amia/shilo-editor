@@ -27,6 +27,8 @@ import { describeSteps, parseBrowserSteps } from './browserSteps';
 import { buildDbCommand, connectionFromEnv, describeConnection, parseEnv, readOnlyViolation } from './dbQuery';
 import { findBrowser, isLocalUrl, loginArgs, screenshotArgs } from './screenshot';
 import { isReadOnlyCommand } from './exploreBudget';
+import { BATCH_TIMEOUT_MS, LIGHTROOM_ACTIONS, lightroomPaths, validateDevelopSettings, type LightroomAction } from './lightroomBridge';
+import { sendLightroomRequest } from './lightroomClient';
 import { AgentToolName, BATCH_ARGS, MAX_BATCH, SPEC_DIR, isSpecDocument, MAX_READ_CHARS, documentExtension, MAX_OUTPUT_CHARS, ParsedCall, PermissionMode, isToolAllowed, namedFolders, requiresApproval, resolveInFolders, resolveInside, similarNames, truncateOutput, withLineNumbers } from './toolDefs';
 
 
@@ -67,7 +69,7 @@ interface Preview {
 }
 
 /** Tools that ask the user before running. */
-export type ApprovalTool = 'edit_file' | 'write_file' | 'create_document' | 'run_command' | 'browser';
+export type ApprovalTool = 'edit_file' | 'write_file' | 'create_document' | 'run_command' | 'browser' | 'lightroom';
 
 /** What the chat panel shows in its approval screen. */
 export interface ApprovalRequest {
@@ -386,6 +388,7 @@ export class AgentToolRunner {
 				case 'db_query': return await this.dbQuery(root, text('sql'));
 				case 'screenshot': return await this.screenshot(text('url'), a.full_page === true);
 				case 'browser': return await this.browserTest(a.steps);
+				case 'lightroom': return await this.lightroomAction(a);
 				case 'task': {
 					const agent = typeof a.agent === 'string' && a.agent.trim() ? a.agent.trim() : 'explore';
 					const report = await this.runSubAgent(text('task'), agent, token);
@@ -435,6 +438,130 @@ export class AgentToolRunner {
 		} catch (error) {
 			return { ok: false, label: `Échec : ${call.name}`, result: `Erreur : ${error instanceof Error ? error.message.slice(0, 200) : 'inattendue'}.` };
 		}
+	}
+
+	/** Drives Lightroom Classic through the local Shilo plugin (~/.shilo/lightroom). No network. */
+	private async lightroomAction(args: Record<string, unknown>): Promise<ToolOutcome> {
+		const action = String(args.action);
+		if (!(LIGHTROOM_ACTIONS as readonly string[]).includes(action)) {
+			return { ok: false, label: 'Lightroom : action invalide', result: `Erreur : action doit être ${LIGHTROOM_ACTIONS.join(', ')}.` };
+		}
+		const paths = lightroomPaths(os.homedir());
+		if (action === 'batch') {
+			const hasSettings = args.settings !== undefined;
+			const hasPreset = args.preset !== undefined;
+			if (hasSettings === hasPreset) {
+				return { ok: false, label: 'Lightroom : retouche invalide', result: 'Erreur : indique soit settings, soit le nom exact d’un preset.' };
+			}
+			let settings: Record<string, number> | undefined;
+			let preset: string | undefined;
+			if (hasSettings) {
+				const checked = validateDevelopSettings(args.settings);
+				if (!checked.ok) {
+					return { ok: false, label: 'Réglages Lightroom invalides', result: `Erreur : ${checked.error}` };
+				}
+				settings = checked.settings;
+			} else {
+				preset = typeof args.preset === 'string' ? args.preset.trim() : '';
+				if (!preset) {
+					return { ok: false, label: 'Preset manquant', result: 'Erreur : indique le nom exact du preset (action presets pour les lister).' };
+				}
+			}
+			const scopeFolder = typeof args.folder === 'string' && args.folder.trim() ? args.folder.trim() : undefined;
+			const catalogReply = await sendLightroomRequest(paths, 'catalog', scopeFolder ? { folder: scopeFolder } : {});
+			if (!catalogReply.ok) {
+				return { ok: false, label: 'Lightroom : catalogue', result: `Erreur : ${catalogReply.error}` };
+			}
+			const photoCount = catalogReply.data?.photos;
+			if (typeof photoCount !== 'number' || !Number.isSafeInteger(photoCount) || photoCount < 1) {
+				return { ok: false, label: 'Lightroom : catalogue vide', result: 'Le catalogue ne contient aucune photo à traiter.' };
+			}
+			const catalogPath = catalogReply.data?.catalog;
+			if (typeof catalogPath !== 'string' || !catalogPath) {
+				return { ok: false, label: 'Lightroom : catalogue inconnu', result: 'Lightroom n’a pas fourni le chemin du catalogue ; aucun traitement n’a été lancé.' };
+			}
+			const exportRoot = path.join(os.homedir(), 'Pictures', 'Shilo-Export');
+			const historyName = typeof args.history_name === 'string' && args.history_name.trim()
+				? args.history_name.trim().slice(0, 80)
+				: 'Shilo : catalogue';
+			const change = settings
+				? Object.entries(settings).map(([key, value]) => `${key} = ${value}`).join(', ')
+				: `preset « ${preset} »`;
+			const videos = typeof catalogReply.data?.videos === 'number' ? catalogReply.data.videos : 0;
+			const scope = scopeFolder ? `Dossier « ${scopeFolder} » du catalogue` : 'Catalogue entier';
+			const detail = `${scope} ${catalogPath} ; ${photoCount} photos (vidéos exclues${videos ? `, ${videos} vidéo${videos > 1 ? 's' : ''} ignorée${videos > 1 ? 's' : ''}` : ''}) ; ${change} ; export JPEG dans ${exportRoot}/<date-heure> ; aucun écrasement.`;
+			if (!await this.approve('lightroom', scopeFolder ? `Retoucher et exporter le dossier « ${scopeFolder} » ?` : 'Retoucher et exporter tout le catalogue ?', detail)) {
+				return { ok: false, label: 'Lightroom refusé', result: 'L’utilisateur a refusé le traitement complet du catalogue.' };
+			}
+			const reply = await sendLightroomRequest(paths, 'batch', {
+				...(settings ? { settings } : { preset }),
+				historyName,
+				exportRoot,
+				expectedPhotoCount: photoCount,
+				expectedCatalog: catalogPath,
+				...(scopeFolder ? { folder: scopeFolder } : {}),
+			}, { timeoutMs: BATCH_TIMEOUT_MS });
+			if (!reply.ok) {
+				return { ok: false, label: 'Lightroom : traitement du catalogue échoué', result: `Erreur : ${reply.error}` };
+			}
+			const data = reply.data ?? {};
+			const applied = typeof data.appliedCount === 'number' ? data.appliedCount : 0;
+			const exported = typeof data.exportedCount === 'number' ? data.exportedCount : 0;
+			const folder = typeof data.exportFolder === 'string' ? data.exportFolder : exportRoot;
+			const applyFailures = typeof data.applyFailureCount === 'number' ? data.applyFailureCount : 0;
+			const exportFailures = typeof data.exportFailureCount === 'number' ? data.exportFailureCount : 0;
+			const failures = Array.isArray(data.failures) ? data.failures.filter((failure): failure is string => typeof failure === 'string') : [];
+			const result = [
+				`Photos retouchées : ${applied}/${photoCount}.`,
+				`Photos exportées en JPEG : ${exported}.`,
+				`Dossier : ${folder}.`,
+				applyFailures ? `Échecs de retouche : ${applyFailures}.` : '',
+				exportFailures ? `Échecs d’export : ${exportFailures}.` : '',
+				failures.length ? `Détails (10 premiers au maximum par catégorie) : ${JSON.stringify(failures)}` : '',
+			].filter(Boolean).join('\n');
+			return { ok: applied > 0 && exported > 0, label: `Lightroom : ${exported}/${photoCount} photos exportées`, result };
+		}
+		if (action === 'apply') {
+			const checked = validateDevelopSettings(args.settings);
+			if (!checked.ok) {
+				return { ok: false, label: 'Réglages Lightroom invalides', result: `Erreur : ${checked.error}` };
+			}
+			const historyName = typeof args.history_name === 'string' && args.history_name.trim() ? args.history_name.trim().slice(0, 80) : 'Shilo';
+			const detail = Object.entries(checked.settings).map(([key, value]) => `${key} = ${value}`).join(', ');
+			if (!await this.approve('lightroom', 'Modifier la photo dans Lightroom Classic ?', detail)) {
+				return { ok: false, label: 'Lightroom refusé', result: 'L\'utilisateur a refusé la modification de la photo.' };
+			}
+			const reply = await sendLightroomRequest(paths, 'apply', { settings: checked.settings, historyName });
+			if (!reply.ok) {
+				return { ok: false, label: 'Lightroom : réglages non appliqués', result: `Erreur : ${reply.error}` };
+			}
+			const photo = (reply.data?.photo ?? {}) as { fileName?: unknown };
+			const name = typeof photo.fileName === 'string' ? photo.fileName : 'la photo';
+			return { ok: true, label: `Lightroom : réglages appliqués à ${name}`, result: truncateOutput(`Réglages appliqués à ${name} dans Lightroom Classic.\n${JSON.stringify(reply.data, null, 2)}`, MAX_OUTPUT_CHARS) };
+		}
+		if (action === 'preset') {
+			const preset = typeof args.preset === 'string' ? args.preset.trim() : '';
+			if (!preset) {
+				return { ok: false, label: 'Preset manquant', result: 'Erreur : indique le nom exact du preset (action presets pour les lister).' };
+			}
+			if (!await this.approve('lightroom', `Appliquer le preset « ${preset} » dans Lightroom Classic ?`, `Photo sélectionnée dans Lightroom`)) {
+				return { ok: false, label: 'Lightroom refusé', result: 'L\'utilisateur a refusé l\'application du preset.' };
+			}
+			const reply = await sendLightroomRequest(paths, 'preset', { preset });
+			if (!reply.ok) {
+				return { ok: false, label: 'Lightroom : preset non appliqué', result: `Erreur : ${reply.error}` };
+			}
+			return { ok: true, label: `Lightroom : preset « ${preset} » appliqué`, result: truncateOutput(`Preset appliqué dans Lightroom Classic.\n${JSON.stringify(reply.data, null, 2)}`, MAX_OUTPUT_CHARS) };
+		}
+		const reply = await sendLightroomRequest(paths, action as LightroomAction);
+		if (!reply.ok) {
+			return { ok: false, label: `Lightroom : ${action}`, result: `Erreur : ${reply.error}` };
+		}
+		const label = action === 'selection' ? 'Lightroom : photo sélectionnée'
+			: action === 'presets' ? 'Lightroom : presets'
+			: action === 'catalog' ? 'Lightroom : catalogue'
+			: 'Lightroom : état';
+		return { ok: true, label, result: truncateOutput(`Réponse de Lightroom Classic (${action}) :\n${JSON.stringify(reply.data, null, 2)}`, MAX_OUTPUT_CHARS) };
 	}
 
 	private denied(path: string): ToolOutcome {

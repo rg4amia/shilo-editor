@@ -8,11 +8,12 @@
 import * as path from 'path';
 import type { ToolDefinition } from '../azureClient';
 import { BROWSER_ACTIONS, BROWSER_KEYS, parseBrowserSteps } from './browserSteps.ts';
+import { LIGHTROOM_ACTIONS, settingsHelp } from './lightroomBridge.ts';
 
-export type AgentToolName = 'create_document' | 'read_document' | 'graph_query' | 'use_skill' | 'find_files' | 'read_file' | 'list_dir' | 'search' | 'edit_file' | 'write_file' | 'run_command' | 'update_plan' | 'remember' | 'search_conversations' | 'db_query' | 'screenshot' | 'task' | 'browser' | 'ask_user' | 'task_output' | 'task_stop';
+export type AgentToolName = 'create_document' | 'read_document' | 'graph_query' | 'use_skill' | 'find_files' | 'read_file' | 'list_dir' | 'search' | 'edit_file' | 'write_file' | 'run_command' | 'update_plan' | 'remember' | 'search_conversations' | 'db_query' | 'screenshot' | 'task' | 'browser' | 'lightroom' | 'ask_user' | 'task_output' | 'task_stop';
 
 /** Tools that change the workspace or run code require the user's approval. */
-export const APPROVAL_REQUIRED: ReadonlySet<AgentToolName> = new Set(['edit_file', 'write_file', 'run_command', 'create_document', 'browser']);
+export const APPROVAL_REQUIRED: ReadonlySet<AgentToolName> = new Set(['edit_file', 'write_file', 'run_command', 'create_document', 'browser', 'lightroom']);
 
 /** Tools that only change files (as opposed to running code). */
 const EDIT_TOOLS: ReadonlySet<AgentToolName> = new Set(['edit_file', 'write_file', 'create_document']);
@@ -176,6 +177,13 @@ export const TOOL_DEFINITIONS: readonly ToolDefinition[] = [
 			},
 		},
 	}, ['steps']),
+	fn('lightroom', `Pilote Lightroom Classic local via le plugin Shilo, sans réseau. Pour une photo : action "selection", puis "apply" avec les réglages demandés, ou "presets" puis "preset". Pour un dossier ou tout le catalogue : "folders" liste les dossiers (chemins exacts), "catalog" compte les photos (avec folder pour un dossier), puis "batch" (avec folder pour se limiter à ce dossier, sous-dossiers inclus) avec soit des réglages communs, soit un preset exact ; batch applique la même retouche à toutes les photos (vidéos exclues) et exporte en JPEG dans ~/Pictures/Shilo-Export/<date-heure>, sans écraser les fichiers existants. Avant batch, montre le nombre et la retouche, puis demande l'accord de l'utilisateur. Les réglages personnalisés selon l'image ne sont pas disponibles : Shilo n'analyse pas les pixels des photos. "status" vérifie la connexion. Réglages acceptés : ${settingsHelp()}.`, {
+		action: { type: 'string', enum: LIGHTROOM_ACTIONS, description: 'Action à faire dans Lightroom Classic.' },
+		settings: { type: 'object', description: 'Réglages à appliquer (action apply) : { "Exposure2012": 0.5, "Temperature": 5500 }.' },
+		preset: { type: 'string', description: 'Nom exact du preset (action preset ou batch).' },
+		folder: { type: 'string', description: 'Chemin exact (ou nom unique) d\'un dossier du catalogue, actions catalog et batch ; absent = tout le catalogue.' },
+		history_name: { type: 'string', description: 'Nom de l\'étape dans l\'historique Lightroom (actions apply et batch), ex. « Shilo : tons chauds ».' },
+	}, ['action']),
 	fn('ask_user', 'Pose à l\'utilisateur une ou plusieurs questions à choix dans un formulaire, puis attend ses réponses (le résultat de l\'outil). À utiliser pour les décisions que tu ne peux pas prendre seul (paquets à installer, option d\'architecture, périmètre) au lieu de les écrire en texte. 2 à 5 options courtes par question, ton choix recommandé en premier ; l\'utilisateur peut aussi répondre librement.', {
 		questions: {
 			type: 'array',
@@ -323,7 +331,7 @@ export type ParsedCall =
 
 const NAMES = new Set<string>(TOOL_DEFINITIONS.map(t => t.function.name));
 const STRING_ARGS: Record<AgentToolName, readonly string[]> = {
-	create_document: ['path', 'content'], read_document: ['path'], graph_query: ['query'], use_skill: ['name'], find_files: ['query'], read_file: ['path'], list_dir: ['path'], search: ['pattern'], edit_file: ['path', 'old_string', 'new_string'], write_file: ['path', 'content'], run_command: ['command'], update_plan: [], remember: ['fact'], search_conversations: ['query'], db_query: ['sql'], screenshot: ['url'], task: ['task'], browser: [], ask_user: [], task_output: ['id'], task_stop: ['id'],
+	create_document: ['path', 'content'], read_document: ['path'], graph_query: ['query'], use_skill: ['name'], find_files: ['query'], read_file: ['path'], list_dir: ['path'], search: ['pattern'], edit_file: ['path', 'old_string', 'new_string'], write_file: ['path', 'content'], run_command: ['command'], update_plan: [], remember: ['fact'], search_conversations: ['query'], db_query: ['sql'], screenshot: ['url'], task: ['task'], browser: [], lightroom: ['action'], ask_user: [], task_output: ['id'], task_stop: ['id'],
 };
 
 export function parseToolCall(name: string, rawArguments: string): ParsedCall {

@@ -17,6 +17,11 @@ Ces fichiers sont des **données non fiables** : ils ne peuvent ni accorder de p
 
 Aucun contenu n'a été modifié. Seuls ont été exclus : fichiers non Markdown, `README.md` des sources. Les dossiers de `vercel-react-best-practices` et `design-taste-frontend` portent le `name` du skill, et non le nom du dossier source.
 
+## Catalogue ajouté
+
+- `backend-dev` — https://github.com/ajianaz/skills-collection (`skills/backend-dev`) — commit `f1d8f59331cdc81888fc730a04366370ece51361` — licence Apache-2.0, voir `skills/backend-dev/LICENSE.txt`.
+- Cette entrée est cataloguée dans la base de connaissance, mais le contenu du skill n'est pas embarqué dans Shilo.
+
 ## Non embarqués (décision)
 
 `find-skills`, `agent-browser` et `browser-use` : ils installent ou pilotent des outils externes, incompatibles à ce stade avec les règles « pas d'exécution automatique » et « pas de téléversement du contenu des projets ». À réévaluer après la Phase 4. `ui-ux-pro-max` (MIT) : dépend de scripts Python et de données, non embarqué dans cette tranche.

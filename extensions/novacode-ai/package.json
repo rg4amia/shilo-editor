@@ -289,6 +289,7 @@
 		"check-webview": "node --experimental-strip-types scripts/build-webview.ts --check && tsc -p webview/tsconfig.json"
 	},
 	"devDependencies": {
-		"@resvg/resvg-js": "^2.6.2"
+		"@resvg/resvg-js": "^2.6.2",
+		"fengari": "^0.1.5"
 	}
 }

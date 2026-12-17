@@ -37,6 +37,7 @@ export const TOOL_META: Record<AgentToolName, ToolMeta> = {
 	db_query: { icon: 'search', label: 'Base de données', kind: 'search', target: 'sql' },
 	screenshot: { icon: 'file', label: 'Capture', kind: 'other', target: 'url' },
 	browser: { icon: 'tools', label: 'Navigateur', kind: 'other', target: 'none' },
+	lightroom: { icon: 'file', label: 'Lightroom', kind: 'other', target: 'none' },
 	task: { icon: 'type-hierarchy', label: 'Sous-agent', kind: 'search', target: 'task' },
 	edit_file: { icon: 'edit', label: 'Modification', kind: 'edit', target: 'path' },
 	write_file: { icon: 'new-file', label: 'Écriture', kind: 'edit', target: 'path' },

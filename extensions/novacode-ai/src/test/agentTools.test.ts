@@ -45,9 +45,9 @@ test('permission modes decide which tools run and which ask first', () => {
 	assert.deepStrictEqual(summary, {
 		plan: { offered: 16, edit: 'blocked', command: 'blocked', read: 'auto' },
 		spec: { offered: 18, edit: 'auto', command: 'blocked', read: 'auto' },
-		ask: { offered: 21, edit: 'ask', command: 'ask', read: 'auto' },
-		acceptEdits: { offered: 21, edit: 'auto', command: 'ask', read: 'auto' },
-		full: { offered: 21, edit: 'auto', command: 'auto', read: 'auto' },
+		ask: { offered: 22, edit: 'ask', command: 'ask', read: 'auto' },
+		acceptEdits: { offered: 22, edit: 'auto', command: 'ask', read: 'auto' },
+		full: { offered: 22, edit: 'auto', command: 'auto', read: 'auto' },
 	});
 });
 

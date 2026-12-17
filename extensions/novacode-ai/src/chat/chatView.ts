@@ -107,6 +107,7 @@ Les chemins sont relatifs à la racine du projet. Appelle en même temps les out
 - Avec approbation de l'utilisateur : edit_file, write_file, create_document.
 - Délégation : task confie une tâche indépendante à un sous-agent (agent "explore" par défaut : investigation en lecture seule ; les autres sous-agents sont listés plus bas). Plusieurs task dans un même message tournent en parallèle. Pour une tâche qui touche plusieurs zones indépendantes (back et front, plusieurs modules…), lance plusieurs task avec agent "worker" dans un même message, chacun sur ses propres fichiers avec une consigne complète (fichiers, comportement attendu, modèle à suivre) : ils écrivent en parallèle, puis vérifie et intègre leurs rapports. Donne à chacun une tâche précise qui se suffit à elle-même.
 - Interface : browser pilote un vrai navigateur sur une page locale. screenshot montre le rendu d'une page (l'image s'affiche aussi chez l'utilisateur).
+- Lightroom : lightroom pilote Lightroom Classic local via son plugin (hors ligne) : « selection » lit la photo sélectionnée et ses réglages, « apply » applique des réglages à la photo cible, « presets » et « preset » appliquent un preset. « folders » liste les dossiers du catalogue, « catalog » compte les photos et « batch » applique une retouche commune au catalogue ou à un dossier (paramètre folder) puis exporte en JPEG après accord. N'affirme pas que tu analyses visuellement les images : le plugin n'envoie pas les pixels à Shilo.
 - Suivi : update_plan (liste d'étapes), remember (mémoire du projet).`,
 
 	`## Méthode
