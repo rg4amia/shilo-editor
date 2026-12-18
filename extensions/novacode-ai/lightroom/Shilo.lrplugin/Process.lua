@@ -17,6 +17,13 @@ local SETTING_KEY_SET = {}
 for _, key in ipairs(SETTING_KEYS) do SETTING_KEY_SET[key] = true end
 local allPresets
 
+-- Dossier personnel : méthode du SDK d'abord, variables d'environnement ensuite.
+local function homeDir()
+	local ok, home = pcall(function() return LrPathUtils.getStandardFilePath('home') end)
+	if ok and type(home) == 'string' and home ~= '' then return home end
+	return os.getenv('HOME') or os.getenv('USERPROFILE') or ''
+end
+
 local function activeCatalog()
 	local ok, catalog = LrTasks.pcall(function() return LrApplication.activeCatalog() end)
 	if ok then return catalog end
@@ -165,7 +172,7 @@ local function exportFolder(root)
 	if type(root) ~= 'string' or root == '' then
 		return nil, 'Dossier d’export manquant.'
 	end
-	local home = os.getenv('HOME') or os.getenv('USERPROFILE') or ''
+	local home = homeDir()
 	local expectedRoot = LrPathUtils.child(LrPathUtils.child(home, 'Pictures'), 'Shilo-Export')
 	if home == '' or root ~= expectedRoot then
 		return nil, 'Le dossier d’export doit être ~/Pictures/Shilo-Export.'
@@ -390,4 +397,4 @@ local function process(req)
 	return { ok = false, error = 'Action inconnue : ' .. tostring(action) }
 end
 
-return { process = process, VERSION = VERSION }
+return { process = process, VERSION = VERSION, homeDir = homeDir }
