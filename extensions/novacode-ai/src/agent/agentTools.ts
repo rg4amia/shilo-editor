@@ -730,10 +730,10 @@ export class AgentToolRunner {
 		const rtk = await this.tools.binary('rtk');
 		const whole = typeof offset !== 'number' && typeof limit !== 'number';
 		if (rtk && whole && content.split('\n').length > 150) {
-			const compact = await run(rtk, ['read', target, '--level', 'minimal', '-n'], { timeoutMs: 10_000 });
-			if (compact.ok && compact.stdout.trim() && compact.stdout.length < content.length) {
-				const note = '[Contenu compressé par rtk : commentaires retirés. Relisez avec offset/limit pour le texte exact avant edit_file.]\n';
-				return { ok: true, label: `Lecture de ${rel} (rtk)`, result: note + truncateOutput(compact.stdout, MAX_READ_CHARS) };
+			const compact = await run(rtk, ['read', target, '--level', 'minimal'], { timeoutMs: 10_000 });
+			if (compact.ok && compact.stdout.trim() && compact.stdout.length < content.length && compact.stdout.length <= MAX_READ_CHARS) {
+				const note = '[Contenu compressé par rtk : commentaires retirés. Les numéros de ligne ne sont pas fournis : relisez avec offset/limit pour le texte exact avant edit_file.]\n';
+				return { ok: true, label: `Lecture de ${rel} (rtk)`, result: note + compact.stdout };
 			}
 		}
 		const numbered = withLineNumbers(content, typeof offset === 'number' ? offset : 1, typeof limit === 'number' ? limit : undefined);
