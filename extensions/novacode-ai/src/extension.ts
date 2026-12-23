@@ -14,6 +14,7 @@ import { AZURE_VENDOR, AzureModelProvider } from './lm/azureModelProvider';
 import { WorkspaceIndex } from './index/workspaceIndex';
 import { run, ToolManager } from './tools/toolManager';
 import { migrateFolders, migrateState } from './migration';
+import { ProviderRegistry } from './providers/providerRegistry';
 
 const TEST_PROMPT = 'Réponds uniquement par le mot : OK';
 
@@ -27,15 +28,20 @@ export function activate(context: vscode.ExtensionContext): void {
 	const tools = new ToolManager(line => output.appendLine(line));
 	const workspaceIndex = new WorkspaceIndex();
 	const proposed = new ProposedContentProvider();
-	const chat = new ShiloChatViewProvider(tools, workspaceIndex, vscode.Uri.joinPath(context.extensionUri, 'skills').fsPath, context.workspaceState, context.globalState, proposed, vscode.Uri.joinPath(context.globalStorageUri, 'browser').fsPath, context.secrets, vscode.Uri.joinPath(context.globalStorageUri, 'snapshots').fsPath);
+	const providers = new ProviderRegistry(context, line => output.appendLine(line));
+	const chat = new ShiloChatViewProvider(providers, tools, workspaceIndex, vscode.Uri.joinPath(context.extensionUri, 'skills').fsPath, context.workspaceState, context.globalState, proposed, vscode.Uri.joinPath(context.globalStorageUri, 'browser').fsPath, context.secrets, vscode.Uri.joinPath(context.globalStorageUri, 'snapshots').fsPath);
 	chat.setExtensionUri(context.extensionUri);
 	context.subscriptions.push({ dispose: () => chat.stopBackgroundTasks() });
 	const models = new AzureModelProvider();
 	chat.onAzureChanged = () => models.notifyChanged();
 	// Credentials typed in the settings panel (key in the OS keychain) override the environment once loaded.
 	void azureCredentials.load(context).then(() => chat.azureChanged(), error => output.appendLine(`Identifiants Azure enregistrés illisibles : ${error instanceof Error ? error.message : String(error)}`));
+	// Claude and ChatGPT: saved key, browser sign-ins and model lists, read in the background.
+	providers.onDidChange(() => chat.providersChanged());
+	void providers.load().catch(error => output.appendLine(`Fournisseurs de modèles : ${error instanceof Error ? error.message : String(error)}`));
 	context.subscriptions.push(
 		vscode.workspace.onDidChangeWorkspaceFolders(migrateWorkspaceFolders),
+		providers,
 		models,
 		vscode.lm.registerLanguageModelChatProvider(AZURE_VENDOR, models),
 		vscode.workspace.onDidChangeConfiguration(e => { if (e.affectsConfiguration('shilo.deployments')) { models.notifyChanged(); } }),

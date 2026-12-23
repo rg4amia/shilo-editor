@@ -410,6 +410,11 @@ const STYLE = String.raw`
 	.pill::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 	.pill.ok { color: var(--nova-accent); } .pill.bad { color: var(--nova-warn); }
 	.pill.busy::before { animation: pulse 1s ease-in-out infinite; }
+	#providerCards { display: flex; flex-direction: column; gap: 10px; }
+	.provider-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+	.provider-key { display: flex; gap: 6px; align-items: center; padding: 0 12px 12px; }
+	.provider-key input { flex: 1; min-width: 0; }
+	.provider-toggle { display: inline-flex; gap: 5px; align-items: center; font-size: 0.9em; color: var(--vscode-descriptionForeground); }
 	details.setting-details > summary { list-style: none; cursor: pointer; }
 	details.setting-details > summary::-webkit-details-marker { display: none; }
 	details.setting-details > summary::after { content: '›'; flex: none; color: var(--vscode-descriptionForeground); font-size: 1.2em; line-height: 1; transition: transform 0.1s; }
@@ -487,7 +492,7 @@ const BODY = String.raw`
 			</select>
 			<span class="spacer"></span>
 			<span id="usage" title="Taille estimée du contexte envoyé"></span>
-			<select id="model" title="Déploiement Azure OpenAI (modèle)" aria-label="Modèle" hidden></select>
+			<select id="model" title="Modèle (fournisseur et modèle)" aria-label="Modèle" hidden></select>
 			<select id="effort" title="Effort de raisonnement (modèles de raisonnement uniquement)" aria-label="Effort de raisonnement">
 				<option value="default">Auto</option>
 				<option value="minimal">Minimal</option>
@@ -518,6 +523,7 @@ const BODY = String.raw`
 	</div>
 	<nav class="settings-nav" id="configNav" aria-label="Sections des paramètres">
 		<button type="button" data-target="secModels" aria-current="true">Modèles</button>
+		<button type="button" data-target="secProviders">Fournisseurs</button>
 		<button type="button" data-target="secTools">Outils</button>
 		<button type="button" data-target="secIndex">Indexation</button>
 		<button type="button" data-target="secRules">Règles et mémoire</button>
@@ -538,7 +544,7 @@ const BODY = String.raw`
 				<div class="setting-row">
 					<div class="setting-main">
 						<div class="setting-title"><label for="cfgModel">Modèle</label></div>
-						<div class="setting-desc">Déploiement utilisé pour les nouvelles réponses.</div>
+						<div class="setting-desc">Modèle utilisé pour les nouvelles réponses (Azure, Claude ou ChatGPT).</div>
 					</div>
 					<select id="cfgModel"></select>
 				</div>
@@ -605,6 +611,10 @@ const BODY = String.raw`
 					<button class="primary" id="test" type="button">Tester la connexion</button>
 				</div>
 			</div>
+		</div>
+		<div class="settings-group" id="secProviders" role="group" aria-labelledby="hProviders">
+			<h4 id="hProviders">Autres fournisseurs</h4>
+			<div id="providerCards"></div>
 		</div>
 		<div class="settings-group" id="secTools" role="group" aria-labelledby="hTools">
 			<h4 id="hTools">Outils</h4>
@@ -1342,7 +1352,8 @@ const SCRIPT = String.raw`
 			}
 			case 'model': {
 				const sel = $('model');
-				if (arg && Array.from(sel.options).some((o) => o.value === arg)) { sel.value = arg; vscode.postMessage({ type: 'setModel', value: arg }); notice('Modèle : ' + arg); }
+				const picked = arg && Array.from(sel.options).find((o) => o.value === arg || o.value.endsWith(':' + arg));
+				if (picked) { sel.value = picked.value; vscode.postMessage({ type: 'setModel', value: picked.value }); notice('Modèle : ' + picked.textContent); }
 				else { notice('Modèles disponibles : ' + (Array.from(sel.options).map((o) => o.value).join(', ') || 'aucun') + '. Usage : /model <déploiement>'); }
 				break;
 			}
@@ -1570,6 +1581,62 @@ const SCRIPT = String.raw`
 		markInvalid([]); credResult('', '');
 		vscode.postMessage({ type: 'clearAzure' });
 	});
+	// ---------- Claude and ChatGPT cards (sign-in happens in the browser; a key typed here is never sent back) ----------
+	const PROVIDER_LOGOS = { anthropic: 'Cl', chatgpt: 'GP' };
+	const providerResults = {};
+	function providerAction(provider, action, key) { vscode.postMessage({ type: 'providerAction', provider, action, key }); }
+	function el(tag, cls, text) { const e = document.createElement(tag); if (cls) { e.className = cls; } if (text !== undefined) { e.textContent = text; } return e; }
+	function actionButton(label, kind, provider, action) {
+		const b = el('button', kind, label); b.type = 'button';
+		b.addEventListener('click', () => { b.disabled = true; providerAction(provider, action); });
+		return b;
+	}
+	function renderProviders(items) {
+		const box = $('providerCards'); box.textContent = '';
+		for (const p of items) {
+			if (p.id === 'azure') { continue; }
+			const card = el('div', 'settings-card'); card.dataset.provider = p.id;
+			const head = el('div', 'setting-row');
+			const logo = el('span', 'provider-logo', PROVIDER_LOGOS[p.id] || '?'); logo.setAttribute('aria-hidden', 'true');
+			const main = el('div', 'setting-main');
+			main.appendChild(el('div', 'setting-title', String(p.label)));
+			main.appendChild(el('div', 'setting-desc' + (p.ready ? '' : ' bad'), String(p.summary || '')));
+			if (p.ready && Array.isArray(p.models) && p.models.length) { main.appendChild(el('div', 'setting-meta', p.models.join(' · '))); }
+			const pill = el('span', 'pill', ''); setPill(pill, p.ready ? 'Connecté' : 'Non connecté', p.ready ? 'ok' : 'bad'); pill.setAttribute('role', 'status');
+			head.appendChild(logo); head.appendChild(main); head.appendChild(pill);
+			card.appendChild(head);
+			const row = el('div', 'setting-row');
+			const actions = el('div', 'provider-actions');
+			const toggle = el('label', 'provider-toggle');
+			const check = document.createElement('input'); check.type = 'checkbox'; check.checked = p.enabled !== false;
+			check.addEventListener('change', () => providerAction(p.id, check.checked ? 'enable' : 'disable'));
+			toggle.appendChild(check); toggle.appendChild(document.createTextNode('Proposer dans le sélecteur'));
+			if (p.id === 'anthropic') {
+				actions.appendChild(actionButton(p.auth === 'browser' ? 'Se reconnecter (Claude Console)' : 'Se connecter (Claude Console)', p.ready ? 'secondary' : 'primary', p.id, 'signIn'));
+			} else if (p.id === 'chatgpt' && p.installed !== false) {
+				actions.appendChild(p.ready && p.auth === 'browser' ? actionButton('Se déconnecter', 'secondary', p.id, 'signOut') : actionButton('Se connecter avec ChatGPT', p.ready ? 'secondary' : 'primary', p.id, 'signIn'));
+			}
+			actions.appendChild(actionButton('Revérifier', 'secondary', p.id, 'refresh'));
+			if (p.ready) { actions.appendChild(actionButton('Tester', 'secondary', p.id, 'test')); }
+			row.appendChild(actions); row.appendChild(toggle);
+			card.appendChild(row);
+			if (p.id === 'anthropic') {
+				const form = el('form', 'provider-key'); form.setAttribute('autocomplete', 'off');
+				const input = document.createElement('input'); input.type = 'password'; input.spellcheck = false;
+				input.placeholder = p.hasKey ? '•••••••• clé enregistrée (en saisir une autre pour la remplacer)' : 'Ou collez une clé API Claude (console)';
+				input.setAttribute('aria-label', 'Clé API Claude');
+				const save = el('button', 'secondary', 'Enregistrer'); save.type = 'submit';
+				form.appendChild(input); form.appendChild(save);
+				if (p.hasKey) { const clear = actionButton('Effacer', 'secondary', p.id, 'clearKey'); form.appendChild(clear); }
+				form.addEventListener('submit', (e) => { e.preventDefault(); if (input.value.trim()) { save.disabled = true; providerAction(p.id, 'saveKey', input.value); input.value = ''; } });
+				card.appendChild(form);
+			}
+			const result = el('p', 'setting-desc', ''); result.setAttribute('aria-live', 'polite'); result.dataset.result = p.id;
+			const last = providerResults[p.id]; if (last) { result.textContent = last.text; result.className = 'setting-desc ' + (last.ok ? 'ok' : 'bad'); }
+			card.appendChild(result);
+			box.appendChild(card);
+		}
+	}
 	$('test').addEventListener('click', () => {
 		$('testResult').textContent = 'Test en cours…'; $('testResult').className = 'setting-desc';
 		$('test').disabled = true;
@@ -2116,11 +2183,16 @@ const SCRIPT = String.raw`
 				setMode(m.mode, false);
 				$('effort').value = m.effort;
 				const sel = $('model'); sel.textContent = '';
-				for (const d of (Array.isArray(m.deployments) ? m.deployments : [])) { const o = document.createElement('option'); o.value = String(d); o.textContent = String(d); sel.appendChild(o); }
+				const groups = new Map();
+				for (const d of (Array.isArray(m.models) ? m.models : [])) {
+					const label = String(d.group || '');
+					if (!groups.has(label)) { const g = document.createElement('optgroup'); g.label = label; groups.set(label, g); sel.appendChild(g); }
+					const o = document.createElement('option'); o.value = String(d.id); o.textContent = String(d.label); groups.get(label).appendChild(o);
+				}
 				sel.value = String(m.deployment || '');
 				sel.hidden = sel.options.length < 2;
 				const cfg = $('cfgModel'); cfg.textContent = '';
-				for (const o of sel.options) { cfg.appendChild(o.cloneNode(true)); }
+				for (const g of sel.children) { cfg.appendChild(g.cloneNode(true)); }
 				cfg.value = sel.value; cfg.disabled = cfg.options.length < 2;
 				$('cfgEffort').value = String(m.effort);
 				break;
@@ -2248,6 +2320,14 @@ const SCRIPT = String.raw`
 				markInvalid(Array.isArray(m.fields) ? m.fields : []);
 				if (m.ok === true) { $('credKey').value = ''; $('credKey').type = 'password'; $('credKeyShow').setAttribute('aria-pressed', 'false'); }
 				break;
+			case 'providers': renderProviders(Array.isArray(m.items) ? m.items : []); break;
+			case 'providerResult': {
+				providerResults[String(m.provider)] = { ok: m.ok === true, text: String(m.text) };
+				const out = $('providerCards').querySelector('[data-result="' + String(m.provider).replace(/[^a-z]/g, '') + '"]');
+				if (out) { out.textContent = String(m.text); out.className = 'setting-desc ' + (m.ok === true ? 'ok' : 'bad'); }
+				for (const b of $('providerCards').querySelectorAll('button')) { b.disabled = false; }
+				break;
+			}
 			case 'testResult':
 				$('testResult').textContent = String(m.text);
 				$('testResult').className = 'setting-desc ' + (m.ok === true ? 'ok' : 'bad');

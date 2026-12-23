@@ -7,7 +7,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { AzureOpenAIError, CancellationLike, ChatMessage, ContentPart, MAX_AUTO_RETRIES, ToolCall, isRetryable, retryDelayMs, streamChat, streamChatEvents } from '../azureClient';
+import { AzureOpenAIError, CancellationLike, ChatMessage, ContentPart, MAX_AUTO_RETRIES, ToolCall, isRetryable, retryDelayMs } from '../azureClient';
 import { endpointPort, waitForReachable } from '../connectivity';
 import { ConcurrencyLimit, FileClaims } from '../agent/parallel';
 import { staticProblems, typeScriptErrorsIn } from '../agent/codeChecks';
@@ -15,13 +15,15 @@ import type { WorkspaceIndex } from '../index/workspaceIndex';
 import { AgentToolRunner, ApprovalChoice, ApprovalRequest, ProposedContentProvider, ToolOutcome } from '../agent/agentTools';
 import { LOOP_STOP, LOOP_THRESHOLD, LoopGuard, loopMessage } from '../agent/loopGuard';
 import { DEFAULT_EXPLORE_BUDGET, ExploreBudget } from '../agent/exploreBudget';
-import { MAX_RECOVERY_ROUNDS, detectHiccup, recoveryMessage, resolveEffort } from '../agent/modelGuards';
+import { MAX_RECOVERY_ROUNDS, detectHiccup, recoveryMessage } from '../agent/modelGuards';
 import { ANNOUNCED_NOT_DONE_PROMPT, NO_ACTION_PROMPT, announcesAction, endsWithOffer, goAheadMessage, isGoAhead } from '../agent/goAhead';
 import { earlierTurns } from './earlierTurns';
 import { Snapshots, snapshotGitDir } from '../agent/snapshots';
 import { AGENT_DIRS, EXPLORE_AGENT, SubAgent, subAgentNeedsApproval, subAgentSystemPrompt, subAgentTools, subAgentsSummary, toSubAgents } from '../agent/agentDefs';
 import { APPROVAL_REQUIRED, AskQuestion, formatAskAnswers, parseAskAnswers, parseAskQuestions, PLAN_REMINDER, PLAN_REMINDER_ROUNDS, PLAN_SYNC_PROMPT, ParsedCall, PermissionMode, PlanStep, isPermissionMode, planNeedsSync, settlePlan, parsePlanSteps, parseToolCall, requiresApproval, resolveInside, specProgress, toolsForMode } from '../agent/toolDefs';
-import { AZURE_ENV_VARS, AzureConfig, deploymentChoices, describeAzureConfig, isValidDeployment, readAzureConfig } from '../azureConfig';
+import { AZURE_ENV_VARS, describeAzureConfig, readAzureConfig } from '../azureConfig';
+import { type ModelTarget, type ProviderId, isProviderId, parseChoiceId, streamText } from '../providers/modelProvider';
+import type { ProviderRegistry } from '../providers/providerRegistry';
 import { azureCredentials, cleanFields, mergeAzureEnv } from '../azureCredentials';
 import { isLocalUrl } from '../agent/screenshot';
 import { matchSkills, skillPreamble } from '../skills/skillRouter';
@@ -244,7 +246,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 	private checkpointPending = false;
 	private snapshotStore: Snapshots | undefined;
 	/** Configuration of the running turn, reused by sub-agents. */
-	private activeConfig: AzureConfig | undefined;
+	private activeConfig: ModelTarget | undefined;
 	/** Whether the webview script has loaded and can receive messages. */
 	private webviewReady = false;
 	/** Last search typed in the history view, kept when the list is refreshed. */
@@ -261,6 +263,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 	private resumable: { readonly question: ChatMessage; readonly content: string | readonly ContentPart[] } | undefined;
 
 	constructor(
+		private readonly providers: ProviderRegistry,
 		private readonly tools: ToolManager,
 		private readonly workspaceIndex: WorkspaceIndex,
 		skillsRoot: string,
@@ -277,7 +280,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 		const deployment = globalState.get<unknown>(DEPLOYMENT_KEY);
 		this.mode = isPermissionMode(mode) ? mode : 'ask';
 		this.effort = isReasoningEffort(effort) ? effort : 'default';
-		this.deployment = isValidDeployment(deployment) ? deployment : undefined;
+		this.deployment = parseChoiceId(deployment) ? String(deployment) : undefined;
 		this.proposedContent = proposed;
 		this.agentTools = new AgentToolRunner(workspaceIndex.index, tools, skillsRoot, () => this.mode, proposed, query => searchSessions(this.sessions(), query, this.sessionId), (task, agent, token) => this.runSubAgent(task, agent, token), browserProfileDir, secrets);
 		this.agentTools.setApprovalPrompt((request, openDiff) => this.askApproval(request, openDiff));
@@ -443,7 +446,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 		if (typeof message !== 'object' || message === null) {
 			return;
 		}
-		const m = message as { type?: unknown; text?: unknown; useContext?: unknown; skills?: unknown; noSkills?: unknown; name?: unknown; dataUrl?: unknown; uris?: unknown; value?: unknown; path?: unknown; line?: unknown; id?: unknown; answers?: unknown; choice?: unknown; fields?: unknown; apiKey?: unknown };
+		const m = message as { type?: unknown; text?: unknown; useContext?: unknown; skills?: unknown; noSkills?: unknown; name?: unknown; dataUrl?: unknown; uris?: unknown; value?: unknown; path?: unknown; line?: unknown; id?: unknown; answers?: unknown; choice?: unknown; fields?: unknown; apiKey?: unknown; provider?: unknown; action?: unknown; key?: unknown };
 		switch (m.type) {
 			case 'pasteImage':
 				return this.addPastedImage(m.name, m.dataUrl);
@@ -465,7 +468,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 				}
 				return;
 			case 'setModel':
-				if (isValidDeployment(m.value) && this.deployments().includes(m.value)) {
+				if (typeof m.value === 'string' && this.providers.target(m.value)) {
 					this.deployment = m.value;
 					void this.globalState.update(DEPLOYMENT_KEY, m.value);
 				}
@@ -602,6 +605,8 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 				return;
 			case 'testConnection':
 				return this.testConnection();
+			case 'providerAction':
+				return this.providerAction(m.provider, m.action, m.key);
 			case 'saveAzure':
 				return this.saveAzure(m.fields, m.apiKey);
 			case 'clearAzure':
@@ -899,25 +904,30 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 		return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
 	}
 
-	/** Deployments offered in the model picker: the environment's default plus `shilo.deployments`. */
-	private deployments(): string[] {
-		return deploymentChoices(readAzureConfig(azureCredentials.env()), vscode.workspace.getConfiguration('shilo').get<unknown>('deployments'));
+	/** The model chosen in the panel, or the first one offered when that choice is no longer available. */
+	private chosenModel(): string {
+		const choices = this.providers.choices();
+		return this.deployment && this.providers.target(this.deployment) ? this.deployment : choices[0]?.id ?? '';
 	}
 
 	private sendSettings(): void {
-		const deployments = this.deployments();
-		const deployment = this.deployment && deployments.includes(this.deployment) ? this.deployment : deployments[0] ?? '';
-		this.post({ type: 'settings', mode: this.mode, effort: this.effort, deployment, deployments });
+		const models = this.providers.choices().map(choice => ({ id: choice.id, label: choice.model, group: choice.providerLabel }));
+		this.post({ type: 'settings', mode: this.mode, effort: this.effort, deployment: this.chosenModel(), models });
 	}
 
-	/** The validated Azure configuration with the deployment chosen in the panel. */
-	private azureConfig(): { ok: true; config: AzureConfig } | { ok: false; message: string } {
-		const result = readAzureConfig(azureCredentials.env());
-		if (!result.ok) {
-			return { ok: false, message: describeAzureConfig(result) };
+	/** The model the next request goes to, or why none can be used. */
+	private modelTarget(): { ok: true; config: ModelTarget } | { ok: false; message: string } {
+		const target = this.providers.target(this.chosenModel());
+		if (target) {
+			return { ok: true, config: target };
 		}
-		const chosen = this.deployment && this.deployments().includes(this.deployment) ? this.deployment : undefined;
-		return { ok: true, config: chosen ? { ...result.config, deployment: chosen } : result.config };
+		const states = this.providers.views().filter(view => view.enabled).map(view => `- ${view.label} : ${view.summary}`);
+		return { ok: false, message: `Aucun modèle disponible. Connectez un fournisseur dans les paramètres de Shilo (⚙) :\n${states.join('\n')}` };
+	}
+
+	/** Effort sent for this request, as the target's provider understands it. */
+	private effortFor(config: ModelTarget, firstRound: boolean) {
+		return config.provider.effort(this.effort, config.model, firstRound);
 	}
 
 	/** Absolute path of an existing project file or folder, or undefined (outside the project, symlink escape, sensitive). */
@@ -1146,9 +1156,9 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 	}
 
 	/** Asks the model for a summary of `messages`. */
-	private async summarize(config: AzureConfig, messages: readonly ChatMessage[], token: vscode.CancellationToken): Promise<string> {
+	private async summarize(config: ModelTarget, messages: readonly ChatMessage[], token: vscode.CancellationToken): Promise<string> {
 		let summary = '';
-		for await (const part of streamChat(config, [{ role: 'system', content: SUMMARY_PROMPT }, { role: 'user', content: transcriptText(messages) }], { token })) {
+		for await (const part of streamText(config, [{ role: 'system', content: SUMMARY_PROMPT }, { role: 'user', content: transcriptText(messages) }], { token })) {
 			summary += part;
 		}
 		return summary.trim();
@@ -1158,7 +1168,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 	 * Replaces all but the last `keepTurns` turns with a summary written by the model
 	 * (like /compact in Claude Code and Codex). Returns false when there was nothing to compact.
 	 */
-	private async compactHistory(config: AzureConfig, keepTurns: number, token: vscode.CancellationToken): Promise<boolean> {
+	private async compactHistory(config: ModelTarget, keepTurns: number, token: vscode.CancellationToken): Promise<boolean> {
 		const { older, recent } = splitForCompaction(this.history, keepTurns);
 		if (older.length === 0) {
 			return false;
@@ -1180,7 +1190,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 			this.post({ type: 'notice', text: 'Rien à compacter.' });
 			return;
 		}
-		const azure = this.azureConfig();
+		const azure = this.modelTarget();
 		if (!azure.ok) {
 			this.post({ type: 'error', text: azure.message });
 			return;
@@ -1426,7 +1436,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 	 * the network to come back without using up the retries, then goes on with the same turn.
 	 * The panel shows the countdown; cancelling stops the wait.
 	 */
-	private async withRetries<T>(config: AzureConfig, attempt: () => Promise<T>, token: vscode.CancellationToken): Promise<T> {
+	private async withRetries<T>(config: ModelTarget, attempt: () => Promise<T>, token: vscode.CancellationToken): Promise<T> {
 		let waitedOfflineMs = 0;
 		let bannerShown = false;
 		for (let retry = 0; ; retry++) {
@@ -1440,10 +1450,11 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 				if (!isRetryable(error) || token.isCancellationRequested) {
 					throw error;
 				}
-				if (error.kind === 'network' || error.kind === 'timeout') {
+				const endpoint = config.provider.endpoint();
+				if ((error.kind === 'network' || error.kind === 'timeout') && endpoint) {
 					const offlineBudgetMs = this.offlineWaitMs() - waitedOfflineMs;
 					const started = Date.now();
-					const back = await waitForReachable(config.endpoint.hostname, endpointPort(config.endpoint), token, {
+					const back = await waitForReachable(endpoint.hostname, endpointPort(endpoint), token, {
 						maxWaitMs: Math.max(0, offlineBudgetMs),
 						onWaiting: elapsed => this.post({ type: 'connection', state: 'retrying', text: `Hors ligne : en attente du réseau (${Math.round((waitedOfflineMs + elapsed) / 1000)} s). Le travail est conservé, Shilo reprendra tout seul…` }),
 					});
@@ -1465,7 +1476,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 				}
 				bannerShown = true;
 				const delay = retryDelayMs(retry, error.retryAfterSeconds);
-				const reason = error.kind === 'rate-limit' ? 'Limite de débit Azure atteinte' : error.kind === 'server' ? 'Service Azure indisponible' : 'Connexion instable';
+				const reason = error.kind === 'rate-limit' ? `Limite de débit ${config.provider.label} atteinte` : error.kind === 'server' ? `Service ${config.provider.label} indisponible` : 'Connexion instable';
 				this.post({ type: 'connection', state: 'retrying', text: `${reason} : nouvelle tentative ${retry + 1}/${MAX_AUTO_RETRIES} dans ${Math.round(delay / 1000)} s…` });
 				await sleep(delay, token);
 			}
@@ -1657,7 +1668,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 	 * After an answer, asks the model for 2 to 4 follow-up actions shown as buttons under it.
 	 * Best effort: any failure, cancellation or newer turn silently shows nothing.
 	 */
-	private async suggestFollowUps(config: AzureConfig, question: ChatMessage, answer: string): Promise<void> {
+	private async suggestFollowUps(config: ModelTarget, question: ChatMessage, answer: string): Promise<void> {
 		const prompt = typeof question.content === 'string' ? question.content : question.content?.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n') ?? '';
 		if (!answer.trim() || !prompt.trim() || !vscode.workspace.getConfiguration('shilo').get<boolean>('followUps', true)) {
 			return;
@@ -1671,7 +1682,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 		let items: FollowUp[] = [];
 		try {
 			let reply = '';
-			for await (const part of streamChat(config, [{ role: 'system', content: FOLLOW_UPS_PROMPT }, { role: 'user', content: followUpsInput(prompt, answer, remaining) }], { token: source.token, idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS })) {
+			for await (const part of streamText(config, [{ role: 'system', content: FOLLOW_UPS_PROMPT }, { role: 'user', content: followUpsInput(prompt, answer, remaining) }], { token: source.token, idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS })) {
 				reply += part;
 			}
 			items = parseFollowUps(reply);
@@ -1713,7 +1724,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 			this.post({ type: 'skillSuggestions', names: cached, forText: text, final: true });
 			return;
 		}
-		const config = this.azureConfig();
+		const config = this.modelTarget();
 		const useModel = skills.length > 0 && config.ok && vscode.workspace.getConfiguration('shilo').get<boolean>('autoSkills', true);
 		this.post({ type: 'skillSuggestions', names: local.map(match => match.skill.name), forText: text, final: !useModel });
 		if (!useModel || !config.ok) {
@@ -1722,7 +1733,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 		const source = this.skillSuggestion = new vscode.CancellationTokenSource();
 		try {
 			let reply = '';
-			for await (const part of streamChat(config.config, [{ role: 'system', content: SKILL_SUGGEST_PROMPT }, { role: 'user', content: skillSuggestInput(text, skills) }], { token: source.token, idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS })) {
+			for await (const part of streamText(config.config, [{ role: 'system', content: SKILL_SUGGEST_PROMPT }, { role: 'user', content: skillSuggestInput(text, skills) }], { token: source.token, idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS })) {
 				reply += part;
 			}
 			const explicit = local.filter(match => match.reason === 'explicit').map(match => match.skill.name);
@@ -1847,7 +1858,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 		if (!agent) {
 			return { ok: false, text: `Erreur : sous-agent inconnu « ${name.slice(0, 40)} ». Disponibles : ${this.subAgents.map(a => a.name).join(', ')}.` };
 		}
-		const config = agent.model && this.deployments().includes(agent.model) ? { ...base, deployment: agent.model } : base;
+		const config = this.providers.withModel(base, agent.model);
 		const tools = subAgentTools(agent, this.mode);
 		const allowed = new Set(tools.map(tool => tool.function.name));
 		const messages: ChatMessage[] = [{ role: 'system', content: subAgentSystemPrompt(agent, tools) }, { role: 'user', content: task }];
@@ -1862,7 +1873,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 			await this.withRetries(config, async () => {
 				reply = '';
 				calls = [];
-				for await (const event of streamChatEvents(config, messages, { token, tools, idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS })) {
+				for await (const event of config.provider.streamEvents(config.model, messages, { token, tools, reasoningEffort: this.effortFor(config, step === 0), idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS })) {
 					if (event.type === 'text') {
 						reply += event.text;
 					} else if (event.type === 'toolCalls') {
@@ -2063,6 +2074,77 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 		this.onAzureChanged?.();
 	}
 
+	/** A provider signed in or out, or its models changed: refreshes the provider cards and the model picker. */
+	providersChanged(): void {
+		this.postProviders();
+		this.sendSettings();
+	}
+
+	/** Provider cards of the settings view. States and model names only: never a key or a token. */
+	private postProviders(): void {
+		this.post({ type: 'providers', items: this.providers.views() });
+	}
+
+	/** Sign-in buttons and key fields of the provider cards. */
+	private async providerAction(provider: unknown, action: unknown, key: unknown): Promise<void> {
+		if (!isProviderId(provider) || typeof action !== 'string') {
+			return;
+		}
+		const done = (ok: boolean, text: string) => this.post({ type: 'providerResult', provider, ok, text });
+		try {
+			switch (action) {
+				case 'enable':
+				case 'disable':
+					await this.providers.setEnabled(provider, action === 'enable');
+					break;
+				case 'signIn':
+					if (provider === 'anthropic') {
+						await this.providers.signInClaude();
+					} else if (provider === 'chatgpt') {
+						done(true, 'Connexion en cours dans le navigateur…');
+						const ok = await this.providers.signInChatgpt();
+						done(ok, ok ? 'Connecté à ChatGPT.' : 'Connexion ChatGPT non aboutie.');
+					}
+					break;
+				case 'signOut':
+					if (provider === 'chatgpt') {
+						const confirm = 'Se déconnecter';
+						if (await vscode.window.showWarningMessage('Shilo utilise la connexion ChatGPT de Codex : la déconnexion s\'applique aussi au CLI Codex sur cette machine.', { modal: true }, confirm) === confirm) {
+							await this.providers.signOutChatgpt();
+							done(true, 'Déconnecté de ChatGPT.');
+						}
+					}
+					break;
+				case 'saveKey':
+					if (provider === 'anthropic' && typeof key === 'string' && key.length < 1000) {
+						await this.providers.saveAnthropicKey(key);
+						done(true, 'Clé enregistrée dans le trousseau du système.');
+					}
+					break;
+				case 'clearKey':
+					if (provider === 'anthropic') {
+						await this.providers.clearAnthropicKey();
+						done(true, 'Clé effacée.');
+					}
+					break;
+				case 'refresh':
+					if (provider === 'anthropic') {
+						await this.providers.refreshClaude();
+					} else if (provider === 'chatgpt') {
+						await this.providers.chatgpt.refresh();
+					} else {
+						this.azureChanged();
+					}
+					break;
+				case 'test':
+					return this.testConnection(provider);
+			}
+		} catch (error) {
+			done(false, error instanceof Error ? error.message : 'Action impossible.');
+		}
+		this.providersChanged();
+	}
+
 	/** Validates then saves the credentials typed in the panel. The key goes to the OS keychain and never comes back. */
 	private async saveAzure(fields: unknown, apiKey: unknown): Promise<void> {
 		const clean = cleanFields(fields);
@@ -2099,22 +2181,25 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 		const saved = azureCredentials.savedFields();
 		const form = { url: saved.url ?? '', apiVersion: saved.apiVersion ?? '', deployment: saved.deployment ?? '', hasKey: azureCredentials.hasSavedKey() };
 		this.post({ type: 'config', vars: vars.map(v => ({ ...v, source: sources[v.name] })), summary: describeAzureConfig(result), details, form });
+		this.postProviders();
 		this.refreshTools();
 	}
 
-	private async testConnection(): Promise<void> {
-		const result = readAzureConfig(azureCredentials.env());
-		if (!result.ok) {
-			this.post({ type: 'testResult', ok: false, text: 'Configuration incomplète : renseignez les identifiants ci-dessus.' });
+	/** Sends a fixed message to the first model of `provider` (Azure by default). */
+	private async testConnection(provider: ProviderId = 'azure'): Promise<void> {
+		const target = this.providers.target(`${provider}:${this.providers.provider(provider).models()[0] ?? ''}`);
+		const report = (ok: boolean, text: string) => provider === 'azure' ? this.post({ type: 'testResult', ok, text }) : this.post({ type: 'providerResult', provider, ok, text });
+		if (!target) {
+			report(false, provider === 'azure' ? 'Configuration incomplète : renseignez les identifiants ci-dessus.' : 'Fournisseur non connecté ou désactivé.');
 			return;
 		}
 		const source = new vscode.CancellationTokenSource();
 		try {
 			// Fixed message: no user or workspace content.
-			for await (const _ of streamChat(result.config, [{ role: 'user', content: 'Réponds uniquement par le mot : OK' }], { token: source.token })) { /* drain */ }
-			this.post({ type: 'testResult', ok: true, text: 'Connexion réussie.' });
+			for await (const _ of streamText(target, [{ role: 'user', content: 'Réponds uniquement par le mot : OK' }], { token: source.token })) { /* drain */ }
+			report(true, `Connexion réussie (${target.model}).`);
 		} catch (error) {
-			this.post({ type: 'testResult', ok: false, text: error instanceof AzureOpenAIError ? error.message : 'Erreur inattendue.' });
+			report(false, error instanceof AzureOpenAIError ? error.message : 'Erreur inattendue.');
 		} finally {
 			source.dispose();
 		}
@@ -2128,7 +2213,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 		if (this.cancellation) {
 			return; // one request at a time
 		}
-		const result = this.azureConfig();
+		const result = this.modelTarget();
 		if (!result.ok) {
 			this.post({ type: 'error', text: result.message });
 			return;
@@ -2228,7 +2313,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 	 * question in what is sent (attached context and images). Connection problems are retried
 	 * automatically, then the turn can be resumed with the « Reprendre » button.
 	 */
-	private async runTurn(config: AzureConfig, startLength: number, turnStart: number, turnContent: string | readonly ContentPart[] | undefined): Promise<void> {
+	private async runTurn(config: ModelTarget, startLength: number, turnStart: number, turnContent: string | readonly ContentPart[] | undefined): Promise<void> {
 		const source = this.cancellation = new vscode.CancellationTokenSource();
 		this.activeConfig = config;
 		this.environmentNotices.clear();
@@ -2308,7 +2393,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 					reply = '';
 					calls = [];
 					finishReason = undefined;
-					for await (const event of streamChatEvents(config, messages, { token: source.token, tools: toolsForMode(this.mode), reasoningEffort: resolveEffort(this.effort, config.deployment, step === 0), idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS })) {
+					for await (const event of config.provider.streamEvents(config.model, messages, { token: source.token, tools: toolsForMode(this.mode), reasoningEffort: this.effortFor(config, step === 0), idleTimeoutMs: STREAM_IDLE_TIMEOUT_MS })) {
 						if (event.type === 'text') {
 							reply += event.text;
 							this.post({ type: 'delta', text: event.text });
@@ -2528,7 +2613,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 			if (changed.length) {
 				this.post({ type: 'changes', files: changed });
 			}
-			this.post({ type: 'error', text: cancelled ? 'Requête annulée.' : error instanceof AzureOpenAIError ? error.message : 'Erreur inattendue lors de l\'appel à Azure OpenAI.', canContinue: !cancelled && keep > currentTurnStart + 1 });
+			this.post({ type: 'error', text: cancelled ? 'Requête annulée.' : error instanceof AzureOpenAIError ? error.message : `Erreur inattendue lors de l'appel à ${config.provider.label}.`, canContinue: !cancelled && keep > currentTurnStart + 1 });
 		} finally {
 			source.dispose();
 			this.cancellation = undefined;

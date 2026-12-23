@@ -29,5 +29,7 @@
 	"command.replayDemo": "Rejouer la démo",
 	"config.theme": "Thème du cockpit de mission. « nebula » reprend la maquette ; « vscode » suit les couleurs du thème de l'éditeur (clairs inclus). Le panneau se recharge au changement.",
 	"config.theme.nebula": "Sombre, couleurs de la maquette Shilo.",
-	"config.theme.vscode": "Couleurs du thème de l'éditeur."
+	"config.theme.vscode": "Couleurs du thème de l'éditeur.",
+	"config.providers": "Fournisseurs de modèles proposés dans le sélecteur : `azure` (Azure OpenAI), `anthropic` (Claude : connexion Claude Console ou clé API) et `chatgpt` (ChatGPT via le CLI Codex).",
+	"config.codexPath": "Chemin de l'exécutable `codex` utilisé pour la connexion ChatGPT. Vide : Shilo le cherche dans le PATH et les dossiers des gestionnaires de versions de Node."
 }

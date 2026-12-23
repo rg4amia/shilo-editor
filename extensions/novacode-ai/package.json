@@ -133,6 +133,29 @@
 					"default": [],
 					"markdownDescription": "%config.deployments%"
 				},
+				"shilo.providers": {
+					"type": "array",
+					"items": {
+						"type": "string",
+						"enum": [
+							"azure",
+							"anthropic",
+							"chatgpt"
+						]
+					},
+					"uniqueItems": true,
+					"default": [
+						"azure",
+						"anthropic",
+						"chatgpt"
+					],
+					"markdownDescription": "%config.providers%"
+				},
+				"shilo.codexPath": {
+					"type": "string",
+					"default": "",
+					"markdownDescription": "%config.codexPath%"
+				},
 				"shilo.mapTokens": {
 					"type": "number",
 					"default": 1000,
@@ -291,5 +314,8 @@
 	"devDependencies": {
 		"@resvg/resvg-js": "^2.6.2",
 		"fengari": "^0.1.5"
+	},
+	"dependencies": {
+		"@anthropic-ai/sdk": "^1.24.0"
 	}
 }
