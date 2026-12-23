@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import type { ChatMessage } from '../azureClient.ts';
 import { ReplyCache, finishReason, toAnthropicConversation, toAnthropicTools } from '../providers/anthropicMessages.ts';
 import { toCodexThread, toCodexToolOutput, trailingToolResults } from '../providers/codexMessages.ts';
-import { choiceId, parseChoiceId } from '../providers/modelProvider.ts';
+import { busiestWindow, choiceId, codexUsage, parseChoiceId, rateLimitWindows } from '../providers/modelProvider.ts';
 
 const toolTurn: ChatMessage[] = [
 	{ role: 'system', content: 'Tu es Shilo.' },
@@ -93,5 +93,24 @@ test('Codex: tool results and notes after the last reply resume the parked turn'
 		ok: { success: true, contentItems: [{ type: 'inputText', text: 'contenu' }] },
 		missing: { success: false, contentItems: [{ type: 'inputText', text: 'Résultat indisponible.' }] },
 		failed: false,
+	});
+});
+
+test('usage: rate limit headers of Claude and Azure, ChatGPT plan windows', () => {
+	const headers = new Map<string, string>([
+		['anthropic-ratelimit-requests-limit', '50'], ['anthropic-ratelimit-requests-remaining', '40'], ['anthropic-ratelimit-requests-reset', '2026-12-23T18:00:00Z'],
+		['anthropic-ratelimit-output-tokens-remaining', '8000'],
+		['x-ratelimit-remaining-tokens', '900'], ['x-ratelimit-limit-tokens', '1000'],
+	]);
+	const get = (name: string) => headers.get(name) ?? null;
+	const chatgpt = codexUsage({ primary: { usedPercent: 42.4, windowDurationMins: 300, resetsAt: 1_800_000_000 }, secondary: { usedPercent: 81, windowDurationMins: 10_080 }, rateLimitReachedType: null }, 5);
+	assert.deepStrictEqual({ claude: rateLimitWindows(get, 'anthropic'), azure: rateLimitWindows(get, 'azure'), chatgpt, busiest: busiestWindow(chatgpt)?.label }, {
+		claude: [
+			{ label: 'Requêtes / min', remaining: 40, limit: 50, usedPercent: 20, resetsAt: Date.parse('2026-12-23T18:00:00Z') },
+			{ label: 'Tokens en sortie / min', remaining: 8000 },
+		],
+		azure: [{ label: 'Tokens / min', remaining: 900, limit: 1000, usedPercent: 10 }],
+		chatgpt: { windows: [{ label: 'Limite sur 5 h', usedPercent: 42, resetsAt: 1_800_000_000_000 }, { label: 'Limite hebdomadaire', usedPercent: 81 }], updatedAt: 5 },
+		busiest: 'Limite hebdomadaire',
 	});
 });

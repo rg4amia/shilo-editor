@@ -1,5 +1,13 @@
 src/**
+out/**
 tsconfig.json
+tsconfig.tsbuildinfo
+esbuild.mts
 scripts/build-icons.ts
+scripts/build-webview.ts
 pnpm-lock.yaml
+package-lock.json
+node_modules/**
 media/brand/icon-256.png
+webview/**
+*.tsbuildinfo

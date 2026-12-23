@@ -7,20 +7,28 @@
 import { type ChatEvent, type ChatMessage, AzureOpenAIError, streamChatEvents } from '../azureClient.ts';
 import { type AzureConfigResult, deploymentChoices, describeAzureConfig, readAzureConfig } from '../azureConfig.ts';
 import { resolveEffort } from '../agent/modelGuards.ts';
-import type { EffortChoice, ModelProvider, ProviderState, ProviderStreamOptions } from './modelProvider.ts';
+import { type EffortChoice, type ModelProvider, type ProviderState, type ProviderStreamOptions, type ProviderUsage, rateLimitWindows } from './modelProvider.ts';
 
 export class AzureProvider implements ModelProvider {
 	readonly id = 'azure';
 	readonly label = 'Azure OpenAI';
 
+	private lastUsage: ProviderUsage | undefined;
+
 	/**
 	 * @param env Azure variables (saved in the panel, then the process environment).
 	 * @param extraDeployments The `shilo.deployments` setting.
+	 * @param usageChanged Called when a response reported new rate limits.
 	 */
 	constructor(
 		private readonly env: () => Readonly<Record<string, string | undefined>>,
 		private readonly extraDeployments: () => unknown,
+		private readonly usageChanged: () => void = () => { },
 	) { }
+
+	usage(): ProviderUsage | undefined {
+		return this.lastUsage;
+	}
 
 	private config(): AzureConfigResult {
 		return readAzureConfig(this.env());
@@ -53,6 +61,15 @@ export class AzureProvider implements ModelProvider {
 		if (!result.ok) {
 			throw new AzureOpenAIError('auth', describeAzureConfig(result));
 		}
-		yield* streamChatEvents({ ...result.config, deployment: model }, messages, options);
+		yield* streamChatEvents({ ...result.config, deployment: model }, messages, {
+			...options,
+			onHeaders: headers => {
+				const windows = rateLimitWindows(name => headers.get(name), 'azure');
+				if (windows.length) {
+					this.lastUsage = { windows, updatedAt: Date.now() };
+					this.usageChanged();
+				}
+			},
+		});
 	}
 }

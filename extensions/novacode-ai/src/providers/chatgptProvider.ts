@@ -13,7 +13,7 @@ import * as os from 'os';
 import { type ChatEvent, type ChatMessage, type ToolCall, AzureOpenAIError } from '../azureClient.ts';
 import { CodexAppServer, type ServerNotification, type ServerRequest } from './codexAppServer.ts';
 import { toCodexThread, toCodexToolOutput, toCodexTools, trailingToolResults } from './codexMessages.ts';
-import type { EffortChoice, ModelProvider, ProviderState, ProviderStreamOptions } from './modelProvider.ts';
+import { type EffortChoice, type ModelProvider, type ProviderState, type ProviderStreamOptions, type ProviderUsage, codexUsage } from './modelProvider.ts';
 
 const CHATGPT_ENDPOINT = new URL('https://chatgpt.com');
 /** Codex can think for a while before its first words. */
@@ -106,6 +106,7 @@ export class ChatgptProvider implements ModelProvider {
 	private starting: Promise<CodexAppServer> | undefined;
 	private account: Account = { kind: 'unknown' };
 	private modelIds: readonly string[] = [];
+	private lastUsage: ProviderUsage | undefined;
 	private readonly sessions = new Map<string, Session>();
 	private readonly byCall = new Map<string, Session>();
 	/** Events of a thread received before its `thread/start` answer was handled. */
@@ -148,6 +149,27 @@ export class ChatgptProvider implements ModelProvider {
 		return chosen === 'default' ? undefined : chosen === 'minimal' ? 'low' : chosen;
 	}
 
+	usage(): ProviderUsage | undefined {
+		return this.lastUsage;
+	}
+
+	/** Reads the plan limits of the ChatGPT account. Never throws. */
+	async refreshUsage(): Promise<void> {
+		if (!this.server?.alive || this.account.kind !== 'chatgpt') {
+			return;
+		}
+		try {
+			const read = await this.server.request<{ rateLimits?: Parameters<typeof codexUsage>[0]; rateLimitsByLimitId?: Record<string, Parameters<typeof codexUsage>[0]> | null }>('account/rateLimits/read', {});
+			const usage = codexUsage(read?.rateLimitsByLimitId?.codex ?? read?.rateLimits);
+			if (usage) {
+				this.lastUsage = usage;
+				this.options.changed();
+			}
+		} catch {
+			// Older Codex without this request: no usage shown.
+		}
+	}
+
 	/** Reads the Codex account and its models. Never throws. */
 	async refresh(): Promise<void> {
 		try {
@@ -161,12 +183,16 @@ export class ChatgptProvider implements ModelProvider {
 				const visible = (list?.data ?? []).filter(model => typeof model.id === 'string' && !model.hidden);
 				this.modelIds = [...visible.filter(model => model.isDefault), ...visible.filter(model => !model.isDefault)].map(model => model.id!);
 			}
+			if (this.account.kind !== 'chatgpt') {
+				this.lastUsage = undefined;
+			}
 		} catch (error) {
 			if (this.account.kind !== 'missing') {
 				this.account = { kind: 'error', message: `Codex indisponible : ${error instanceof Error ? error.message : String(error)}` };
 			}
 		}
 		this.options.changed();
+		void this.refreshUsage();
 	}
 
 	/**
@@ -291,6 +317,14 @@ export class ChatgptProvider implements ModelProvider {
 			case 'account/updated':
 				void this.refresh();
 				return;
+			case 'account/rateLimits/updated': {
+				const usage = codexUsage(params.rateLimits as Parameters<typeof codexUsage>[0]);
+				if (usage) {
+					this.lastUsage = usage;
+					this.options.changed();
+				}
+				return;
+			}
 		}
 	}
 
@@ -406,6 +440,7 @@ export class ChatgptProvider implements ModelProvider {
 					throw new AzureOpenAIError(errorKind(message), `ChatGPT : ${message}`);
 				}
 				session.finished = true;
+				void this.refreshUsage();
 				yield { type: 'finish', reason: 'stop' };
 				return;
 			}

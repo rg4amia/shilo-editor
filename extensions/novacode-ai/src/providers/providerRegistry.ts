@@ -13,7 +13,7 @@ import { buildPath, findBinary } from '../tools/toolManager.ts';
 import { AnthropicProvider } from './anthropicProvider.ts';
 import { AzureProvider } from './azureProvider.ts';
 import { ChatgptProvider } from './chatgptProvider.ts';
-import { type ModelChoice, type ModelProvider, type ModelTarget, type ProviderId, type ProviderState, PROVIDER_IDS, choiceId, parseChoiceId } from './modelProvider.ts';
+import { type ModelChoice, type ModelProvider, type ModelTarget, type ProviderId, type ProviderState, type ProviderUsage, PROVIDER_IDS, choiceId, parseChoiceId } from './modelProvider.ts';
 
 const ANTHROPIC_KEY_SECRET = 'shilo.anthropic.apiKey';
 
@@ -50,6 +50,8 @@ export interface ProviderView extends ProviderState {
 	readonly hasKey?: boolean;
 	/** ChatGPT: the Codex CLI was found. */
 	readonly installed?: boolean;
+	/** Limits last reported by the service. */
+	readonly usage?: ProviderUsage;
 }
 
 export class ProviderRegistry implements vscode.Disposable {
@@ -66,7 +68,7 @@ export class ProviderRegistry implements vscode.Disposable {
 
 	constructor(private readonly context: vscode.ExtensionContext, log: (line: string) => void) {
 		const changed = () => this.changeEmitter.fire();
-		this.azure = new AzureProvider(() => azureCredentials.env(), () => vscode.workspace.getConfiguration('shilo').get<unknown>('deployments'));
+		this.azure = new AzureProvider(() => azureCredentials.env(), () => vscode.workspace.getConfiguration('shilo').get<unknown>('deployments'), changed);
 		this.anthropic = new AnthropicProvider(() => this.anthropicKey, changed);
 		this.chatgpt = new ChatgptProvider({
 			findCodex: async () => {
@@ -170,6 +172,7 @@ export class ProviderRegistry implements vscode.Disposable {
 			...provider.state(),
 			...(provider.id === 'anthropic' ? { hasKey: !!this.anthropicKey } : {}),
 			...(provider.id === 'chatgpt' ? { installed: this.chatgpt.installed } : {}),
+			...(provider.usage?.() ? { usage: provider.usage!() } : {}),
 		}));
 	}
 

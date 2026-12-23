@@ -22,7 +22,7 @@ import { Snapshots, snapshotGitDir } from '../agent/snapshots';
 import { AGENT_DIRS, EXPLORE_AGENT, SubAgent, subAgentNeedsApproval, subAgentSystemPrompt, subAgentTools, subAgentsSummary, toSubAgents } from '../agent/agentDefs';
 import { APPROVAL_REQUIRED, AskQuestion, formatAskAnswers, parseAskAnswers, parseAskQuestions, PLAN_REMINDER, PLAN_REMINDER_ROUNDS, PLAN_SYNC_PROMPT, ParsedCall, PermissionMode, PlanStep, isPermissionMode, planNeedsSync, settlePlan, parsePlanSteps, parseToolCall, requiresApproval, resolveInside, specProgress, toolsForMode } from '../agent/toolDefs';
 import { AZURE_ENV_VARS, describeAzureConfig, readAzureConfig } from '../azureConfig';
-import { type ModelTarget, type ProviderId, isProviderId, parseChoiceId, streamText } from '../providers/modelProvider';
+import { type ModelTarget, type ProviderId, busiestWindow, isProviderId, parseChoiceId, streamText } from '../providers/modelProvider';
 import type { ProviderRegistry } from '../providers/providerRegistry';
 import { azureCredentials, cleanFields, mergeAzureEnv } from '../azureCredentials';
 import { isLocalUrl } from '../agent/screenshot';
@@ -471,6 +471,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 				if (typeof m.value === 'string' && this.providers.target(m.value)) {
 					this.deployment = m.value;
 					void this.globalState.update(DEPLOYMENT_KEY, m.value);
+					this.postProviderUsage();
 				}
 				return;
 			case 'mentionQuery':
@@ -913,6 +914,7 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 	private sendSettings(): void {
 		const models = this.providers.choices().map(choice => ({ id: choice.id, label: choice.model, group: choice.providerLabel }));
 		this.post({ type: 'settings', mode: this.mode, effort: this.effort, deployment: this.chosenModel(), models });
+		this.postProviderUsage();
 	}
 
 	/** The model the next request goes to, or why none can be used. */
@@ -2077,7 +2079,35 @@ export class ShiloChatViewProvider implements vscode.WebviewViewProvider {
 	/** A provider signed in or out, or its models changed: refreshes the provider cards and the model picker. */
 	providersChanged(): void {
 		this.postProviders();
-		this.sendSettings();
+		this.postProviderUsage();
+		// The picker is rebuilt only when the models change, not on every usage update.
+		const key = JSON.stringify(this.providers.choices());
+		if (key !== this.choicesKey) {
+			this.choicesKey = key;
+			this.sendSettings();
+		}
+	}
+
+	private choicesKey = '';
+
+	/** Usage level of the selected model's provider, shown next to the context gauge. */
+	private postProviderUsage(): void {
+		const target = this.providers.target(this.chosenModel());
+		const usage = target?.provider.usage?.();
+		const busiest = busiestWindow(usage);
+		const details = (usage?.windows ?? []).map(window => {
+			const level = window.usedPercent !== undefined ? `${window.usedPercent} % utilisé` : '';
+			const left = window.remaining !== undefined ? `${window.remaining}${window.limit ? ` / ${window.limit}` : ''} restant` : '';
+			const reset = window.resetsAt ? `réinitialisation ${new Date(window.resetsAt).toLocaleString('fr-FR', { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : '';
+			return `${window.label} : ${[level, left, reset].filter(Boolean).join(' · ')}`;
+		});
+		this.post({
+			type: 'providerUsage',
+			provider: target?.provider.label ?? '',
+			pct: busiest?.usedPercent,
+			label: busiest?.label ?? '',
+			title: target ? [`${target.provider.label} — ${target.model}`, ...details, ...(usage?.note ? [usage.note] : []), ...(usage ? [] : ['Usage inconnu : il s\'affiche après la première réponse.'])].join('\n') : '',
+		});
 	}
 
 	/** Provider cards of the settings view. States and model names only: never a key or a token. */

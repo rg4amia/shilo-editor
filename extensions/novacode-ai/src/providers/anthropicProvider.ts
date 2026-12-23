@@ -12,7 +12,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { type ChatEvent, type ChatMessage, AzureOpenAIError } from '../azureClient.ts';
 import { ReplyCache, finishReason, toAnthropicConversation, toAnthropicTools } from './anthropicMessages.ts';
-import type { EffortChoice, ModelProvider, ProviderState, ProviderStreamOptions } from './modelProvider.ts';
+import { type EffortChoice, type ModelProvider, type ProviderState, type ProviderStreamOptions, type ProviderUsage, rateLimitWindows } from './modelProvider.ts';
 
 /** Offered before the Models API has answered; the first one is the default. */
 export const DEFAULT_CLAUDE_MODELS: readonly string[] = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'];
@@ -123,6 +123,7 @@ export class AnthropicProvider implements ModelProvider {
 
 	private readonly replies = new ReplyCache();
 	private listed: readonly string[] | undefined;
+	private lastUsage: ProviderUsage | undefined;
 	/** Browser sign-in profile found on disk at the last check. */
 	private profile: string | undefined;
 	private cachedClient: { readonly key: string | undefined; readonly client: Anthropic } | undefined;
@@ -203,9 +204,14 @@ export class AnthropicProvider implements ModelProvider {
 		}
 	}
 
+	usage(): ProviderUsage | undefined {
+		return this.lastUsage;
+	}
+
 	/** Forgets what was learnt with the previous credentials. */
 	reset(): void {
 		this.listed = undefined;
+		this.lastUsage = undefined;
 		this.cachedClient = undefined;
 	}
 
@@ -257,6 +263,14 @@ export class AnthropicProvider implements ModelProvider {
 		try {
 			arm();
 			const stream = this.client().beta.messages.stream(params, { signal: controller.signal });
+			// Rate limits of the account, read from the response headers as soon as the request is accepted.
+			void stream.withResponse().then(({ response }) => {
+				const windows = rateLimitWindows(name => response.headers.get(name), 'anthropic');
+				if (windows.length) {
+					this.lastUsage = { windows, updatedAt: Date.now() };
+					this.changed();
+				}
+			}, () => undefined);
 			let total = 0;
 			for await (const event of stream) {
 				arm();

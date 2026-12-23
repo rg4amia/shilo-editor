@@ -345,6 +345,11 @@ const STYLE = String.raw`
 	#attach .ico { width: 16px; height: 16px; }
 	#bar select option { background: var(--vscode-dropdown-background); color: var(--vscode-dropdown-foreground); }
 	#usage { opacity: 0.6; white-space: nowrap; }
+	#limit { opacity: 0.75; white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; }
+	#limit.is-high { opacity: 1; color: var(--nova-warn); }
+	.usage-list { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+	.usage-row { display: grid; grid-template-columns: minmax(0, 1fr) 90px auto; gap: 8px; align-items: center; font-size: 0.88em; color: var(--vscode-descriptionForeground); }
+	.usage-row .sh-gauge { width: 90px; }
 	.chip { display: inline-flex; align-items: center; gap: 4px; max-width: 55%; padding: 2px 8px; border: 1px solid var(--vscode-panel-border); border-radius: 12px; color: var(--vscode-descriptionForeground); background: none; font: inherit; cursor: pointer; }
 	.chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 	.chip img { height: 22px; max-width: 40px; border-radius: 3px; object-fit: cover; }
@@ -492,6 +497,7 @@ const BODY = String.raw`
 			</select>
 			<span class="spacer"></span>
 			<span id="usage" title="Taille estimée du contexte envoyé"></span>
+			<span id="limit" hidden></span>
 			<select id="model" title="Modèle (fournisseur et modèle)" aria-label="Modèle" hidden></select>
 			<select id="effort" title="Effort de raisonnement (modèles de raisonnement uniquement)" aria-label="Effort de raisonnement">
 				<option value="default">Auto</option>
@@ -538,6 +544,7 @@ const BODY = String.raw`
 						<div class="setting-title">Azure OpenAI</div>
 						<div class="setting-desc" id="azureDesc">Vérification…</div>
 						<div class="setting-meta" id="azureMeta" hidden></div>
+						<div id="azureUsage"></div>
 					</div>
 					<span class="pill busy" id="azureState" role="status">Vérification</span>
 				</div>
@@ -1591,10 +1598,31 @@ const SCRIPT = String.raw`
 		b.addEventListener('click', () => { b.disabled = true; providerAction(provider, action); });
 		return b;
 	}
+	function usageGauge(pct) {
+		const gauge = document.createElement('span'); gauge.className = 'sh-gauge' + (pct >= 80 ? ' is-high' : ''); gauge.setAttribute('aria-hidden', 'true');
+		const bar = document.createElement('i'); bar.style.width = pct + '%'; gauge.appendChild(bar);
+		return gauge;
+	}
+	function usageList(usage) {
+		const list = el('div', 'usage-list');
+		for (const w of (Array.isArray(usage.windows) ? usage.windows : [])) {
+			const row = el('div', 'usage-row');
+			row.appendChild(el('span', '', String(w.label)));
+			if (typeof w.usedPercent === 'number') { row.appendChild(usageGauge(w.usedPercent)); } else { row.appendChild(el('span', '', '')); }
+			const parts = [];
+			if (typeof w.usedPercent === 'number') { parts.push(w.usedPercent + ' %'); }
+			if (typeof w.remaining === 'number') { parts.push(w.remaining + (typeof w.limit === 'number' ? ' / ' + w.limit : '') + ' restant'); }
+			if (typeof w.resetsAt === 'number') { parts.push('↻ ' + new Date(w.resetsAt).toLocaleString('fr-FR', { weekday: 'short', hour: '2-digit', minute: '2-digit' })); }
+			row.appendChild(el('span', '', parts.join(' · ')));
+			list.appendChild(row);
+		}
+		if (usage.note) { list.appendChild(el('div', 'setting-desc', String(usage.note))); }
+		return list;
+	}
 	function renderProviders(items) {
 		const box = $('providerCards'); box.textContent = '';
 		for (const p of items) {
-			if (p.id === 'azure') { continue; }
+			if (p.id === 'azure') { const u = $('azureUsage'); u.textContent = ''; if (p.usage) { u.appendChild(usageList(p.usage)); } continue; }
 			const card = el('div', 'settings-card'); card.dataset.provider = p.id;
 			const head = el('div', 'setting-row');
 			const logo = el('span', 'provider-logo', PROVIDER_LOGOS[p.id] || '?'); logo.setAttribute('aria-hidden', 'true');
@@ -1602,6 +1630,7 @@ const SCRIPT = String.raw`
 			main.appendChild(el('div', 'setting-title', String(p.label)));
 			main.appendChild(el('div', 'setting-desc' + (p.ready ? '' : ' bad'), String(p.summary || '')));
 			if (p.ready && Array.isArray(p.models) && p.models.length) { main.appendChild(el('div', 'setting-meta', p.models.join(' · '))); }
+			if (p.usage) { main.appendChild(usageList(p.usage)); } else if (p.ready) { main.appendChild(el('div', 'setting-meta', 'Usage : affiché après la première réponse.')); }
 			const pill = el('span', 'pill', ''); setPill(pill, p.ready ? 'Connecté' : 'Non connecté', p.ready ? 'ok' : 'bad'); pill.setAttribute('role', 'status');
 			head.appendChild(logo); head.appendChild(main); head.appendChild(pill);
 			card.appendChild(head);
@@ -2205,6 +2234,22 @@ const SCRIPT = String.raw`
 					const gauge = document.createElement('span'); gauge.className = 'sh-gauge' + (pct >= 80 ? ' is-high' : ''); gauge.setAttribute('aria-hidden', 'true');
 					const bar = document.createElement('i'); bar.style.width = pct + '%'; gauge.appendChild(bar);
 					u.appendChild(gauge); u.appendChild(document.createTextNode(pct + ' %')); u.title = 'Contexte utilisé : ' + pct + ' % du budget';
+				}
+				break;
+			}
+			case 'providerUsage': {
+				const l = $('limit'); l.textContent = ''; l.title = String(m.title || '');
+				const pct = typeof m.pct === 'number' ? Math.max(0, Math.min(100, m.pct)) : undefined;
+				l.hidden = !m.provider;
+				l.className = pct !== undefined && pct >= 80 ? 'is-high' : '';
+				if (m.provider) {
+					l.appendChild(document.createTextNode(String(m.provider)));
+					if (pct !== undefined) {
+						l.appendChild(usageGauge(pct));
+						l.appendChild(document.createTextNode(pct + ' %'));
+					} else {
+						l.appendChild(document.createTextNode(' · usage —'));
+					}
 				}
 				break;
 			}

@@ -68,6 +68,8 @@ export interface StreamOptions {
 	readonly tools?: readonly ToolDefinition[];
 	/** `reasoning_effort` for reasoning deployments (o-series, gpt-5); omitted when undefined. */
 	readonly reasoningEffort?: 'minimal' | 'low' | 'medium' | 'high';
+	/** Called with the response headers once the service has accepted the request (rate limits). */
+	readonly onHeaders?: (headers: Headers) => void;
 	/** Injected for tests; defaults to the global `fetch`. */
 	readonly fetch?: typeof fetch;
 }
@@ -222,6 +224,7 @@ export async function* streamChatEvents(config: AzureConfig, messages: readonly 
 		if (!response.body) {
 			throw new AzureOpenAIError('protocol', 'Réponse Azure OpenAI sans corps de flux.');
 		}
+		options.onHeaders?.(response.headers);
 
 		const reader = response.body.getReader();
 		const decoder = new TextDecoder();
